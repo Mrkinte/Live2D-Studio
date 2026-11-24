@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     CaptionLabel,
     CheckBox,
+    ComboBox,
     FluentIcon,
     MessageBox,
     PrimaryPushButton,
@@ -27,13 +28,14 @@ from qfluentwidgets import (
     StrongBodyLabel,
     TransparentToolButton, )
 
-from .dialogs import ask_binding, ask_binding_kind, show_error
+from .dialogs import ask_binding, ask_text, show_error
 from .manifest_dialog import ManifestExportDialog
 from .theme import CONTROL_HEIGHT, StudioSplitter, StudioTableWidget
 from ..core import (
     ExpressionError,
     ManifestError,
     Moc3Document,
+    Model3Error,
     ParameterInfo,
     PatchError,
     expression_entries,
@@ -185,9 +187,9 @@ class ParameterPanel(QWidget):
         layout.addLayout(title_row)
 
         self.binding_table = StudioTableWidget(container)
-        self.binding_table.setColumnCount(4)
+        self.binding_table.setColumnCount(5)
         self.binding_table.setHorizontalHeaderLabels(
-            ["名称", "类型", "参数取值", "文件"]
+            ["名称", "类型", "参数取值", "文件", "预览"]
         )
         self.binding_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -221,11 +223,6 @@ class ParameterPanel(QWidget):
         )
         self.remove_button.clicked.connect(self._remove_selected_binding)
         controls.addWidget(self.remove_button)
-
-        self.kind_button = PushButton("修改类型", container)
-        self.kind_button.setFixedHeight(CONTROL_HEIGHT)
-        self.kind_button.clicked.connect(self._change_binding_kind)
-        controls.addWidget(self.kind_button)
 
         self.generate_button = PrimaryPushButton("生成 exp3", container)
         self.generate_button.setFixedHeight(CONTROL_HEIGHT)
@@ -556,34 +553,182 @@ class ParameterPanel(QWidget):
         )
 
     def _on_binding_double_clicked(self, row: int, column: int) -> None:
-        if column == 1:
-            self._change_binding_kind()
-
-    def _change_binding_kind(self) -> None:
-        row = self.binding_table.currentRow()
+        """双击名称列重命名，双击参数取值列用当前选中参数重新绑定。"""
         if not 0 <= row < len(self._bindings):
             return
         binding = self._bindings[row]
-        kind = ask_binding_kind(self.window(), kind=binding.kind)
-        if kind is None or kind == binding.kind:
+        if column == 0:
+            self._rename_binding(row)
+        elif column == 2:
+            self._rebind_binding(row)
+        else:
             return
 
+    def _rename_binding(self, row: int) -> None:
+        binding = self._bindings[row]
+        new_name = ask_text(
+            self.window(),
+            "重命名绑定",
+            placeholder="新的绑定名称",
+            default=binding.name,
+        )
+        if not new_name or new_name == binding.name:
+            return
+        if any(
+            item is not binding and item.name == new_name
+            for item in self._bindings
+        ):
+            show_error(
+                self.window(), "名称重复", f"已存在名为“{new_name}”的绑定"
+            )
+            return
+
+        old_name = binding.name
+        note = ""
+        if (
+            binding.file is not None
+            and binding.file.is_file()
+            and self.model3_path is not None
+            and model3_path_exists(self.model3_path)
+        ):
+            try:
+                registered = {
+                    entry.name
+                    for entry in expression_entries(self.model3_path)
+                }
+                if old_name in registered:
+                    register_expression(
+                        self.model3_path,
+                        new_name,
+                        relative_expression_ref(
+                            self.model3_path, binding.file
+                        ),
+                        keep_names=[
+                            new_name if item is binding else item.name
+                            for item in self._bindings
+                        ],
+                    )
+                    note = "，已同步更新 model3.json"
+            except (ExpressionError, Model3Error, OSError) as exc:
+                show_error(
+                    self.window(),
+                    "重命名失败",
+                    f"{exc}\n\n绑定名称未修改",
+                )
+                return
+
+        binding.name = new_name
+        item = self.binding_table.item(row, 0)
+        if item is not None:
+            item.setText(new_name)
+        self.status_label.setText(
+            f"“{old_name}”已重命名为“{new_name}”{note}"
+        )
+        self.statusMessage.emit(f"绑定已重命名：{new_name}{note}")
+
+    def _rebind_binding(self, row: int) -> None:
+        binding = self._bindings[row]
+        parameters = self._selected_parameters()
+        if not parameters:
+            show_error(
+                self.window(),
+                "没有选中参数",
+                "请先在左侧参数表中选择参数行，再双击“参数取值”列",
+            )
+            return
+        binding.values = {
+            parameter.id: self._values.get(parameter.id, parameter.default)
+            for parameter in parameters
+        }
+        item = self.binding_table.item(row, 2)
+        if item is not None:
+            summary = self._binding_summary(binding)
+            item.setText(summary)
+            item.setToolTip(summary)
+        self.status_label.setText(
+            f"“{binding.name}”已更新为 {len(parameters)} 个参数"
+        )
+        self.statusMessage.emit(f"绑定“{binding.name}”的参数已更新")
+
+    def _preview_binding(self, binding: OutfitBinding) -> None:
+        """把该绑定的参数取值套用到当前模型预览。"""
+        try:
+            self.binding_table.selectRow(self._bindings.index(binding))
+        except ValueError:
+            pass
+        if not binding.values:
+            self.status_label.setText(f"“{binding.name}”没有可应用的参数取值")
+            return
+
+        applied: list[str] = []
+        for parameter_id, value in binding.values.items():
+            parameter = self._parameter(parameter_id)
+            if parameter is None:
+                continue
+            value = parameter.clamp(float(value))
+            self._values[parameter_id] = value
+            item = self._value_items.get(parameter_id)
+            if item is not None:
+                item.setText(parameter.format(value))
+            slider = self._sliders.get(parameter_id)
+            if slider is not None:
+                # 只更新滑块位置，避免量化后再发一遍旧值
+                slider.blockSignals(True)
+                try:
+                    slider.setValue(self._encode(parameter, value))
+                finally:
+                    slider.blockSignals(False)
+            self.parameterChanged.emit(parameter_id, value)
+            applied.append(parameter_id)
+
+        if not applied:
+            self.status_label.setText(
+                f"“{binding.name}”的参数不在当前模型中，无法应用"
+            )
+            return
+        self.status_label.setText(
+            f"已在预览中应用“{binding.name}”：{len(applied)} 个参数"
+        )
+        self.statusMessage.emit(f"已应用绑定“{binding.name}”到预览")
+
+    def _on_kind_combo_changed(self, binding: OutfitBinding, combo: ComboBox) -> None:
+        if self._updating:
+            return
+        kind = combo.currentData() or ""
+        if kind == binding.kind:
+            return
+        if not self._apply_binding_kind(binding, kind):
+            # 失败时把下拉框恢复为原类型
+            self._updating = True
+            try:
+                combo.setCurrentIndex(
+                    max(0, combo.findData(binding.kind))
+                )
+            finally:
+                self._updating = False
+            return
+        try:
+            self.binding_table.selectRow(self._bindings.index(binding))
+        except ValueError:
+            pass
+
+    def _apply_binding_kind(self, binding: OutfitBinding, kind: str) -> bool:
         note = ""
         if binding.file is not None and binding.file.is_file():
             try:
                 update_expression_kind(binding.file, kind)
             except ExpressionError as exc:
                 show_error(self.window(), "更新类型失败", str(exc))
-                return
+                return False
             note = "，已同步更新 exp3 文件"
 
         binding.kind = kind
-        self._refresh_binding_table(select_row=row)
         label = {"expression": "表情", "wardrobe": "换装"}.get(kind, "自动")
         self.status_label.setText(
             f"“{binding.name}”已改为{label}{note}，导出清单时按新类型归类"
         )
         self.statusMessage.emit(f"绑定“{binding.name}”类型：{label}{note}")
+        return True
 
     def _remove_selected_binding(self) -> None:
         row = self.binding_table.currentRow()
@@ -638,29 +783,25 @@ class ParameterPanel(QWidget):
         self.binding_table.setRowCount(len(self._bindings))
         for row, binding in enumerate(self._bindings):
             name_item = QTableWidgetItem(binding.name)
-            kind_label = {
-                "expression": "表情",
-                "wardrobe": "换装",
-            }.get(binding.kind, "自动")
-            kind_item = QTableWidgetItem(kind_label)
-            kind_item.setToolTip(
-                "自动：单参数且同一参数有多个取值时归为换装，其余归为表情"
-            )
+            name_item.setToolTip("双击重命名绑定")
             summary_item = QTableWidgetItem(self._binding_summary(binding))
-            summary_item.setToolTip(summary_item.text())
+            summary_item.setToolTip("双击用当前选中的参数重新设置这组取值")
             file_item = QTableWidgetItem(
                 binding.file.name if binding.file is not None else "未生成"
             )
             if binding.file is not None:
                 file_item.setToolTip(str(binding.file))
-            for item in (name_item, kind_item, summary_item, file_item):
+            for item in (name_item, summary_item, file_item):
                 item.setFlags(
                     Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                 )
             self.binding_table.setItem(row, 0, name_item)
-            self.binding_table.setItem(row, 1, kind_item)
             self.binding_table.setItem(row, 2, summary_item)
             self.binding_table.setItem(row, 3, file_item)
+            self.binding_table.setCellWidget(row, 1, self._build_kind_combo(binding))
+            self.binding_table.setCellWidget(
+                row, 4, self._build_preview_button(binding)
+            )
 
         if select_row is not None and 0 <= select_row < len(self._bindings):
             self.binding_table.selectRow(select_row)
@@ -670,6 +811,38 @@ class ParameterPanel(QWidget):
             else "还没有绑定：选中参数行后点击“绑定选中参数”"
         )
         self._update_buttons()
+
+    def _build_kind_combo(self, binding: OutfitBinding) -> QWidget:
+        container = QWidget(self.binding_table)
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(6, 2, 6, 2)
+        combo = ComboBox(container)
+        combo.setFixedHeight(26)
+        combo.addItem("自动", userData="")
+        combo.addItem("表情", userData="expression")
+        combo.addItem("换装", userData="wardrobe")
+        combo.setCurrentIndex(max(0, combo.findData(binding.kind)))
+        combo.setToolTip(
+            "自动：单参数且同一参数有多个取值时归为换装，其余归为表情"
+        )
+        combo.currentIndexChanged.connect(
+            lambda _index, b=binding, c=combo: self._on_kind_combo_changed(b, c)
+        )
+        layout.addWidget(combo)
+        return container
+
+    def _build_preview_button(self, binding: OutfitBinding) -> QWidget:
+        container = QWidget(self.binding_table)
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(6, 2, 6, 2)
+        button = PushButton("预览", container)
+        button.setFixedHeight(26)
+        button.setToolTip("把这组参数应用到当前模型预览")
+        button.clicked.connect(
+            lambda _checked=False, b=binding: self._preview_binding(b)
+        )
+        layout.addWidget(button)
+        return container
 
     def _load_expression_bindings(self) -> None:
         """Import Expressions registered in model3.json so they can be re-edited."""
@@ -839,7 +1012,6 @@ class ParameterPanel(QWidget):
         row = self.binding_table.currentRow()
         has_binding = 0 <= row < len(self._bindings)
         self.bind_button.setEnabled(has_parameters and selected > 0)
-        self.kind_button.setEnabled(has_binding)
         self.remove_button.setEnabled(has_binding)
         self.generate_button.setEnabled(has_binding)
         self.reset_button.setEnabled(has_parameters)

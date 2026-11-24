@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from live2d_studio.core.backup import (
@@ -28,6 +29,9 @@ def test_is_backup_matches_timestamp_names():
 def test_find_backups_scans_nested_folders_newest_first(tmp_path: Path):
     older = _touch(tmp_path / "model.model3.json.bak-20240101-120000")
     newer = _touch(tmp_path / "expressions" / "smile.exp3.json.bak-20240102-120000")
+    # 显式设置修改时间，避免同一时刻创建导致排序不稳定
+    os.utime(older, (1704110400, 1704110400))
+    os.utime(newer, (1704196800, 1704196800))
     # Regular files and temporary files must be ignored
     _touch(tmp_path / "model.model3.json")
     _touch(tmp_path / ".model.model3.json.abcd1234.tmp")

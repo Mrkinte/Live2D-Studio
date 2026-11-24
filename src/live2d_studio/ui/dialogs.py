@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QShowEvent
-from PySide6.QtWidgets import QDialog, QWidget
+from PySide6.QtWidgets import QDialog, QWidget, QDoubleSpinBox, QSpinBox
 from qfluentwidgets import (
     BodyLabel,
     ComboBox,
+    DoubleSpinBox,
     LineEdit,
     MessageBox,
     MessageBoxBase,
@@ -228,20 +229,17 @@ class BindingInputDialog(MessageBoxBase):
             default: str = "",
             kind: str = "",
             parent=None,
-            show_name: bool = True,
     ) -> None:
         super().__init__(parent)
-        self._show_name = show_name
         self.viewLayout.addWidget(SubtitleLabel(title, self))
 
-        if show_name:
-            self.viewLayout.addWidget(BodyLabel("名称", self))
-            self.line_edit = LineEdit(self)
-            self.line_edit.setFixedHeight(CONTROL_HEIGHT)
-            self.line_edit.setPlaceholderText(placeholder)
-            self.line_edit.setText(default)
-            self.line_edit.selectAll()
-            self.viewLayout.addWidget(self.line_edit)
+        self.viewLayout.addWidget(BodyLabel("名称", self))
+        self.line_edit = LineEdit(self)
+        self.line_edit.setFixedHeight(CONTROL_HEIGHT)
+        self.line_edit.setPlaceholderText(placeholder)
+        self.line_edit.setText(default)
+        self.line_edit.selectAll()
+        self.viewLayout.addWidget(self.line_edit)
 
         self.viewLayout.addWidget(BodyLabel("绑定类型", self))
         self.kind_combo = ComboBox(self)
@@ -259,17 +257,13 @@ class BindingInputDialog(MessageBoxBase):
 
         self.yesButton.setText("确定")
         self.cancelButton.setText("取消")
-        if show_name:
-            self.line_edit.returnPressed.connect(self.accept)
-            self.widget.setFixedWidth(440)
-        else:
-            self.widget.setFixedWidth(400)
+        self.line_edit.returnPressed.connect(self.accept)
+        self.widget.setFixedWidth(440)
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
-        if self._show_name:
-            self.line_edit.setFocus(Qt.FocusReason.OtherFocusReason)
-            self.line_edit.selectAll()
+        self.line_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.line_edit.selectAll()
 
 
 def ask_binding(
@@ -296,16 +290,49 @@ def ask_binding(
     return text, dialog.kind_combo.currentData() or ""
 
 
-def ask_binding_kind(
-        parent: QWidget,
-        title: str = "修改绑定类型",
-        *,
-        kind: str = "",
-) -> str | None:
-    """Return the chosen kind ("" = auto), or ``None`` when cancelled."""
-    dialog = BindingInputDialog(
-        title, kind=kind, show_name=False, parent=parent
-    )
+class CanvasSizeDialog(MessageBoxBase):
+    """Edit the MOC3 canvas width and height."""
+
+    def __init__(
+            self, width: float, height: float, parent=None
+    ) -> None:
+        super().__init__(parent)
+        self.viewLayout.addWidget(SubtitleLabel("修改画布尺寸", self))
+
+        hint = BodyLabel(
+            "将写入 .moc3 的 CanvasInfo（像素 / 单位、原点等其余字段保持不变）。\n"
+            "修改后需要点击“写入原文件”才会生效，并重新加载预览。",
+            self,
+        )
+        hint.setWordWrap(True)
+        self.viewLayout.addWidget(hint)
+
+        self.viewLayout.addWidget(BodyLabel("宽度", self))
+        self.width_spin = self._build_spin(width)
+        self.viewLayout.addWidget(self.width_spin)
+
+        self.viewLayout.addWidget(BodyLabel("高度", self))
+        self.height_spin = self._build_spin(height)
+        self.viewLayout.addWidget(self.height_spin)
+
+        self.yesButton.setText("确定")
+        self.cancelButton.setText("取消")
+        self.widget.setFixedWidth(460)
+
+    def _build_spin(self, value: float) -> QSpinBox:
+        spin = QSpinBox(self)
+        spin.setFixedHeight(CONTROL_HEIGHT)
+        spin.setRange(320, 1_000_000)
+        spin.setValue(max(320, int(value)))
+        spin.setSuffix(" px")
+        return spin
+
+
+def ask_canvas_size(
+        parent: QWidget, width: float, height: float
+) -> tuple[float, float] | None:
+    """Return the new ``(width, height)``, or ``None`` when cancelled."""
+    dialog = CanvasSizeDialog(width, height, parent)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
-    return dialog.kind_combo.currentData() or ""
+    return dialog.width_spin.value(), dialog.height_spin.value()

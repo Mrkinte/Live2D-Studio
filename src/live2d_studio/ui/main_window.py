@@ -41,6 +41,7 @@ from .backup_dialog import BackupCleanupDialog
 from .click_panel import ClickPanel
 from .dialogs import (
     AboutDialog,
+    ask_canvas_size,
     ask_save_changes,
     show_error,
     show_update_available,
@@ -227,8 +228,11 @@ class MainWindow(FluentWindow):
         self.cleanup_action = Action("清理备份", self)
         self.cleanup_action.triggered.connect(self._cleanup_backups)
 
-        self.model_info_action = Action("模型信息…", self)
+        self.model_info_action = Action("模型信息", self)
         self.model_info_action.triggered.connect(self._show_model_info)
+
+        self.canvas_size_action = Action("画布尺寸", self)
+        self.canvas_size_action.triggered.connect(self._edit_canvas_size)
 
         self.quit_action = Action("退出", self)
         self.quit_action.setShortcut(QKeySequence.StandardKey.Quit)
@@ -281,7 +285,7 @@ class MainWindow(FluentWindow):
             self._theme_group.addAction(action)
             self.theme_actions[key] = action
 
-        self.check_update_action = Action("检查更新…", self)
+        self.check_update_action = Action("检查更新", self)
         self.check_update_action.triggered.connect(self._check_updates)
 
         self.about_action = Action("关于 Live2D Studio", self)
@@ -311,6 +315,7 @@ class MainWindow(FluentWindow):
         self.file_menu.addAction(self.restore_action)
         self.file_menu.addAction(self.cleanup_action)
         self.file_menu.addAction(self.model_info_action)
+        self.file_menu.addAction(self.canvas_size_action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.quit_action)
 
@@ -1038,13 +1043,25 @@ class MainWindow(FluentWindow):
             if document.changed_parameter_ids
             else ""
         )
+        canvas_note = ""
+        if (
+            document.canvas_changed
+            and document.saved_canvas is not None
+            and document.pending_canvas is not None
+        ):
+            canvas_note = (
+                "画布尺寸："
+                f"{document.saved_canvas.width:g} × {document.saved_canvas.height:g}"
+                " → "
+                f"{document.pending_canvas.width:g} × {document.pending_canvas.height:g}\n"
+            )
         box = MessageBox(
             "写入原文件",
             "即将修改原 .moc3 文件：\n\n"
             f"{document.path}\n\n"
             f"变更 Part 数：{len(document.changed_part_indices)}\n"
             f"变更 Mesh 数：{len(document.changed_mesh_indices)}\n"
-            f"{deep_note}{mesh_note}{default_note}"
+            f"{deep_note}{mesh_note}{default_note}{canvas_note}"
             f"文件大小保持：{document.header.size:,} 字节\n\n"
             "同目录会自动生成 .bak-时间戳 备份\n"
             "建议先关闭正在使用该模型的应用继续吗？",
@@ -1055,6 +1072,7 @@ class MainWindow(FluentWindow):
 
         deep_changed = document.pending_deep != document.saved_deep
         mesh_changed = document.pending_mesh_hidden != document.saved_mesh_hidden
+        canvas_changed = document.canvas_changed
         try:
             backup = document.apply()
         except PatchError as exc:
@@ -1107,9 +1125,9 @@ class MainWindow(FluentWindow):
 
         self.part_panel.refresh_visibility()
         self._after_document_changed()
-        if deep_changed or mesh_changed:
-            # ArtMesh opacity keyforms cannot be changed at runtime through
-            # SetPartOpacity, so reload the preview from the written file.
+        if deep_changed or mesh_changed or canvas_changed:
+            # ArtMesh opacity keyforms and the canvas block cannot be changed
+            # at runtime, so reload the preview from the written file.
             self.canvas.reload_model()
         self.show_message(f"已写入 {document.path.name} · 备份 {backup.name}", 6000)
         return True
@@ -1345,6 +1363,9 @@ class MainWindow(FluentWindow):
             bool(document and document.model3_path is not None)
         )
         self.model_info_action.setEnabled(has_doc)
+        self.canvas_size_action.setEnabled(
+            bool(has_doc and document.canvas is not None)
+        )
         self.reload_action.setEnabled(has_doc)
         self.reset_view_action.setEnabled(has_doc)
         self.play_action.setEnabled(model_ready)
@@ -1370,20 +1391,21 @@ class MainWindow(FluentWindow):
             if document.changed_parameter_ids
             else ""
         )
+        canvas = " · 画布" if document.canvas_changed else ""
         if document.dirty:
             state = (
                 f"未保存 · 隐藏 {document.hidden_count}/{document.part_count}"
-                f"{deep}{mesh}{defaults}"
+                f"{deep}{mesh}{defaults}{canvas}"
             )
         elif document.file_changed:
             state = (
                 f"已写入 · 隐藏 {document.hidden_count}/{document.part_count}"
-                f"{deep}{mesh}{defaults}"
+                f"{deep}{mesh}{defaults}{canvas}"
             )
         else:
             state = (
                 f"未修改 · 隐藏 {document.hidden_count}/{document.part_count}"
-                f"{deep}{mesh}{defaults}"
+                f"{deep}{mesh}{defaults}{canvas}"
             )
         self.edit_label.setText(state)
 
@@ -1406,6 +1428,29 @@ class MainWindow(FluentWindow):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def _edit_canvas_size(self) -> None:
+        document = self.document
+        if document is None or document.canvas is None:
+            show_error(self, "无法修改画布", "当前模型没有可用的 canvas 信息")
+            return
+        current = document.pending_canvas or document.canvas
+        result = ask_canvas_size(self, current.width, current.height)
+        if result is None:
+            return
+        width, height = result
+        if width == current.width and height == current.height:
+            return
+        try:
+            document.set_canvas_size(width, height)
+        except (PatchError, ValueError) as exc:
+            show_error(self, "修改画布尺寸失败", str(exc))
+            return
+        self._refresh_edit_label()
+        self._update_actions()
+        self.show_message(
+            f"画布尺寸已设为 {width:g} × {height:g}（写入原文件后生效）", 6000
+        )
 
     def _check_updates(self) -> None:
         if self._update_reply is not None:

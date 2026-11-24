@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +31,20 @@ VERSION_NAMES = {
     4: "V4.02",
     5: "V5.00",
 }
+
+
+def _sync_moc_canvas(moc: Moc3, canvas: CanvasInfo) -> None:
+    """Mirror the real canvas block onto py-moc3's object.
+
+    ``py-moc3`` reads the block from a fixed offset that does not match real
+    files, so anything reading ``moc.canvas`` would otherwise see zeros.
+    """
+    moc.canvas.pixels_per_unit = canvas.pixels_per_unit
+    moc.canvas.origin_x = canvas.origin_x
+    moc.canvas.origin_y = canvas.origin_y
+    moc.canvas.canvas_width = canvas.width
+    moc.canvas.canvas_height = canvas.height
+    moc.canvas.canvas_flag = canvas.flag
 
 
 class Moc3Error(Exception):
@@ -54,6 +69,18 @@ class Moc3Header:
     @property
     def version_name(self) -> str:
         return VERSION_NAMES.get(self.version, f"V{self.version}")
+
+
+@dataclass(frozen=True)
+class CanvasInfo:
+    """MOC3 canvas block (``SOT[1]``): ppu, origin, size and flag."""
+
+    pixels_per_unit: float
+    origin_x: float
+    origin_y: float
+    width: float
+    height: float
+    flag: int
 
 
 @dataclass(frozen=True)
@@ -117,6 +144,8 @@ class Moc3Document:
         part_visible_offset: int,
         opacity_offset: int,
         parameter_default_offset: int | None,
+        canvas_offset: int | None,
+        canvas: CanvasInfo | None,
         parts: list[PartInfo],
         art_meshes: list[ArtMeshInfo],
         initial_hidden: set[int],
@@ -131,6 +160,11 @@ class Moc3Document:
         self.part_visible_offset = part_visible_offset
         self.opacity_offset = opacity_offset
         self.parameter_default_offset = parameter_default_offset
+        self.canvas_offset = canvas_offset
+        self.canvas = canvas
+        self.initial_canvas = canvas
+        self.saved_canvas = canvas
+        self.pending_canvas = canvas
         self.parts = parts
         self.art_meshes = art_meshes
         self.part_by_id = {p.id: p for p in parts}
@@ -340,6 +374,14 @@ class Moc3Document:
             moc, raw, "art_mesh_keyform.opacities", len(opacity_values)
         )
         parameter_default_offset = cls._locate_defaults(moc, raw)
+        canvas_offset = cls._locate_canvas(moc, raw)
+        canvas = (
+            cls._read_canvas(raw, canvas_offset)
+            if canvas_offset is not None
+            else None
+        )
+        if canvas is not None:
+            _sync_moc_canvas(moc, canvas)
 
         parts = cls._build_parts(moc, part_count, art_mesh_count)
         art_meshes = cls._build_art_meshes(moc, part_count)
@@ -360,6 +402,8 @@ class Moc3Document:
             part_visible_offset=part_visible_offset,
             opacity_offset=opacity_offset,
             parameter_default_offset=parameter_default_offset,
+            canvas_offset=canvas_offset,
+            canvas=canvas,
             parts=parts,
             art_meshes=art_meshes,
             initial_hidden=initial_hidden,
@@ -490,6 +534,35 @@ class Moc3Document:
         return cls._locate_section(moc, raw, "parameter.default_values", len(values))
 
     @staticmethod
+    def _locate_canvas(moc: Moc3, raw: bytes) -> int | None:
+        """File offset of the canvas block, stored in ``SOT[1]``.
+
+        ``py-moc3`` parses the same block from a fixed offset that does not
+        match real files, so read it straight from the section offset table.
+        """
+        sot = getattr(moc, "_sot_offsets", None)
+        if not sot or len(sot) < 2:
+            return None
+        offset = int(sot[1])
+        if offset <= 0 or offset + 21 > len(raw):
+            return None
+        return offset
+
+    @staticmethod
+    def _read_canvas(raw: bytes, offset: int) -> CanvasInfo:
+        ppu, origin_x, origin_y, width, height, flag = struct.unpack_from(
+            "<5fB", raw, offset
+        )
+        return CanvasInfo(
+            pixels_per_unit=ppu,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            width=width,
+            height=height,
+            flag=flag,
+        )
+
+    @staticmethod
     def _build_parts(moc: Moc3, part_count: int, art_mesh_count: int) -> list[PartInfo]:
         parent_values = list(moc["part.parent_part_indices"])
         if len(parent_values) != part_count:
@@ -609,7 +682,12 @@ class Moc3Document:
             or self.pending_deep != self.saved_deep
             or self.pending_mesh_hidden != self.saved_mesh_hidden
             or self.pending_defaults != self.saved_defaults
+            or self.pending_canvas != self.saved_canvas
         )
+
+    @property
+    def canvas_changed(self) -> bool:
+        return self.pending_canvas != self.saved_canvas
 
     @property
     def file_changed(self) -> bool:
@@ -724,6 +802,7 @@ class Moc3Document:
         self.pending_deep = set(self.saved_deep)
         self.pending_mesh_hidden = set(self.saved_mesh_hidden)
         self.pending_defaults = dict(self.saved_defaults)
+        self.pending_canvas = self.saved_canvas
 
     def parameter_default(self, parameter_id: str) -> float | None:
         """Default value currently pending for a parameter."""
@@ -740,6 +819,23 @@ class Moc3Document:
         if self.parameter_default_offset is None:
             raise PatchError("该 MOC3 没有可写的 parameter.default_values 区域")
         self.pending_defaults[parameter_id] = parameter.clamp(float(value))
+
+    def set_canvas_size(self, width: float, height: float) -> None:
+        """Stage a new ``CanvasInfo`` width/height for the MOC3 canvas block."""
+        if self.canvas_offset is None or self.pending_canvas is None:
+            raise PatchError("该 MOC3 没有可写的 canvas 信息")
+        width = float(width)
+        height = float(height)
+        if (
+            not math.isfinite(width)
+            or not math.isfinite(height)
+            or width <= 0
+            or height <= 0
+        ):
+            raise ValueError("画布宽高必须是大于 0 的有限数值")
+        self.pending_canvas = replace(
+            self.pending_canvas, width=width, height=height
+        )
 
     def changed_bytes(self) -> int:
         """Number of bytes that would differ from the current on-disk file."""
@@ -761,6 +857,20 @@ class Moc3Document:
                 struct.pack_into(
                     "<f", data, self.parameter_default_offset + index * 4, value
                 )
+
+        if self.canvas_offset is not None and self.pending_canvas is not None:
+            canvas = self.pending_canvas
+            struct.pack_into(
+                "<5fB",
+                data,
+                self.canvas_offset,
+                canvas.pixels_per_unit,
+                canvas.origin_x,
+                canvas.origin_y,
+                canvas.width,
+                canvas.height,
+                canvas.flag,
+            )
 
         for mesh in self.art_meshes:
             if (
@@ -810,6 +920,9 @@ class Moc3Document:
             parameter.id for parameter in self.parameters
         ]:
             raise PatchError("补丁后参数 ID 顺序变化，拒绝写入")
+        if self.canvas_offset is not None and self.pending_canvas is not None:
+            if self._read_canvas(data, self.canvas_offset) != self.pending_canvas:
+                raise PatchError("补丁后的 canvas 信息校验失败，拒绝写入")
 
     def _ensure_target_writable(self) -> None:
         """Fail early with an actionable message if the target is read-only.
@@ -866,6 +979,10 @@ class Moc3Document:
         }
         self.moc = Moc3.from_bytes(new_bytes)
         self.saved_defaults = dict(self.pending_defaults)
+        self.saved_canvas = self.pending_canvas
+        self.canvas = self.pending_canvas
+        if self.canvas is not None:
+            _sync_moc_canvas(self.moc, self.canvas)
         self.parameters = read_parameters(self.moc)
         self.parameter_by_id = {p.id: p for p in self.parameters}
         return backup
@@ -908,7 +1025,15 @@ class Moc3Document:
         old_pending_mesh = set(self.pending_mesh_hidden)
         old_saved_defaults = dict(self.saved_defaults)
         old_pending_defaults = dict(self.pending_defaults)
+        old_saved_canvas = self.saved_canvas
+        old_pending_canvas = self.pending_canvas
         new_defaults = self._read_defaults(moc)
+        canvas_offset = self._locate_canvas(moc, raw)
+        new_canvas = (
+            self._read_canvas(raw, canvas_offset)
+            if canvas_offset is not None
+            else None
+        )
         if keep_pending:
             # Preserve the user's deltas relative to the old saved state while
             # keeping unrelated external edits.
@@ -934,6 +1059,13 @@ class Moc3Document:
         self.saved_hidden = set(new_hidden)
         self.pending_hidden = pending
         self.parameter_default_offset = self._locate_defaults(moc, raw)
+        self.canvas_offset = canvas_offset
+        self.canvas = new_canvas
+        self.initial_canvas = new_canvas
+        self.saved_canvas = new_canvas
+        self.pending_canvas = new_canvas
+        if new_canvas is not None:
+            _sync_moc_canvas(self.moc, new_canvas)
         self.initial_defaults = dict(new_defaults)
         self.saved_defaults = dict(new_defaults)
         self.pending_defaults = dict(new_defaults)
@@ -943,6 +1075,16 @@ class Moc3Document:
                     continue
                 if parameter_id in self.pending_defaults:
                     self.pending_defaults[parameter_id] = value
+            if (
+                old_pending_canvas is not None
+                and new_canvas is not None
+                and old_pending_canvas != old_saved_canvas
+            ):
+                self.pending_canvas = replace(
+                    new_canvas,
+                    width=old_pending_canvas.width,
+                    height=old_pending_canvas.height,
+                )
         self.opacity_offset = self._locate_section(
             moc,
             raw,
@@ -981,6 +1123,11 @@ class Moc3Document:
         self.pending_hidden = set(self.initial_hidden)
         self.saved_defaults = dict(self.initial_defaults)
         self.pending_defaults = dict(self.initial_defaults)
+        self.canvas = self.initial_canvas
+        self.saved_canvas = self.initial_canvas
+        self.pending_canvas = self.initial_canvas
+        if self.initial_canvas is not None:
+            _sync_moc_canvas(self.moc, self.initial_canvas)
         self.parameters = read_parameters(self.moc)
         self.parameter_by_id = {p.id: p for p in self.parameters}
         self.parameter_default_offset = self._locate_defaults(self.moc, self.raw)

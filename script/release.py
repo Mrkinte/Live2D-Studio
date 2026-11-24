@@ -3,6 +3,9 @@
 
 版本唯一来源是 git tag（vX.Y.Z）。正式发版由本脚本写入版本文件、提交、打标签并推送，
 Windows 打包与 Release 发布由 .github/workflows/release.yml 完成。
+
+本地开发可用 ``--build installer`` 一次完成「Studio + 桌宠 PyInstaller 打包 + Inno 安装包」，
+用于快速验证 installer.iss，无需走 GitHub Actions。
 """
 
 from __future__ import annotations
@@ -162,22 +165,90 @@ def report_size(path: Path, label: str) -> None:
     log(f"{label} 产物：{path}（{total / 1024 / 1024:.1f} MiB）")
 
 
+def report_file(path: Path, label: str) -> None:
+    if not path.is_file():
+        log(f"{label} 未生成：{path}")
+        return
+    log(f"{label}：{path}（{path.stat().st_size / 1024 / 1024:.1f} MiB）")
+
+
+def find_iscc() -> str | None:
+    """Locate Inno Setup's command-line compiler."""
+    found = shutil.which("iscc") or shutil.which("ISCC")
+    if found:
+        return found
+    candidates = [
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Inno Setup 6"
+        / "ISCC.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Inno Setup 6"
+        / "ISCC.exe",
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "Inno Setup 6"
+        / "ISCC.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def build_installer(version: str) -> None:
+    iscc = find_iscc()
+    if iscc is None:
+        die("未找到 Inno Setup 的 ISCC.exe，请安装 Inno Setup 6 或把 ISCC 加入 PATH")
+    missing = [
+        name
+        for name in ("Live2DStudio", "Live2DPet")
+        if not (DIST_DIR / name).is_dir()
+    ]
+    if missing:
+        die(
+            "缺少 PyInstaller 产物目录："
+            + "、".join(missing)
+            + "（先执行 --build pyinstaller）"
+        )
+
+    run(
+        [
+            iscc,
+            f"/DMyAppVersion={version}",
+            str(Path(__file__).resolve().with_name("installer.iss")),
+        ]
+    )
+    report_file(
+        DIST_DIR / "installer" / f"Live2D-Suite-{version}-Setup.exe",
+        "Inno 安装包",
+    )
+
+
+PYINSTALLER_TARGETS = (
+    ("live2d-studio.spec", "Live2DStudio", "Studio"),
+    ("live2d-pet.spec", "Live2DPet", "桌宠"),
+)
+
+
 def build_local(version: str, target: str) -> None:
     env = os.environ | {"LIVE2D_STUDIO_VERSION": version}
 
-    if target in ("pyinstaller", "both"):
-        run(
-            [
-                sys.executable,
-                "-m",
-                "PyInstaller",
-                "--noconfirm",
-                "--clean",
-                "live2d-studio.spec",
-            ],
-            env=env,
-        )
-        report_size(DIST_DIR / "Live2DStudio", "PyInstaller")
+    if target in ("pyinstaller", "both", "installer"):
+        for spec, folder, label in PYINSTALLER_TARGETS:
+            run(
+                [
+                    sys.executable,
+                    "-m",
+                    "PyInstaller",
+                    "--noconfirm",
+                    "--clean",
+                    spec,
+                ],
+                env=env,
+            )
+            report_size(DIST_DIR / folder, f"PyInstaller {label}")
+        if target == "installer":
+            build_installer(version)
 
     if target in ("nuitka", "both"):
         if importlib.util.find_spec("nuitka") is None:
@@ -296,9 +367,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--build",
-        choices=("none", "pyinstaller", "nuitka", "both"),
+        choices=("none", "pyinstaller", "nuitka", "both", "installer"),
         default="none",
-        help="开发版本地打包目标，默认 none",
+        help=(
+            "开发版本地打包目标：none；pyinstaller（Studio + 桌宠）；nuitka（仅 Studio）；"
+            "both；installer（PyInstaller + Inno 安装包，用于本地验证 installer.iss）"
+        ),
     )
     parser.add_argument("-y", "--yes", action="store_true", help="跳过确认")
     return parser

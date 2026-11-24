@@ -63,9 +63,12 @@ jobs:
         run: |
           choco install upx -y --no-progress
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Build with PyInstaller
+      - name: Build Studio with PyInstaller
         if: matrix.packager == 'pyinstaller'
         run: uv run --frozen pyinstaller --noconfirm --clean live2d-studio.spec
+      - name: Build Pet with PyInstaller
+        if: matrix.packager == 'pyinstaller'
+        run: uv run --frozen pyinstaller --noconfirm --clean live2d-pet.spec
       - name: Build with Nuitka
         if: matrix.packager == 'nuitka'
         shell: pwsh
@@ -100,28 +103,63 @@ jobs:
           PACKAGER: ${{ matrix.packager }}
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
+          function Pack-Product($source, $name) {
+            $archive = "dist/${name}-${env:VERSION}-windows-x64-${env:PACKAGER}.zip"
+            Compress-Archive -Path (Join-Path $source '*') -DestinationPath $archive -CompressionLevel Optimal
+            $raw = [long]((Get-ChildItem $source -Recurse -File | Measure-Object Length -Sum).Sum)
+            $zipped = [long](Get-Item $archive).Length
+            "${raw}`t${zipped}" | Set-Content "dist/size-${name}-${env:PACKAGER}.txt"
+          }
           if ($env:PACKAGER -eq 'pyinstaller') {
-            $source = (Resolve-Path 'dist/Live2DStudio').Path
+            Pack-Product 'dist/Live2DStudio' 'Live2D-Studio'
+            Pack-Product 'dist/Live2DPet' 'Live2D-Pet'
           } else {
             $dist = Get-ChildItem 'dist/nuitka' -Directory -Filter '*.dist' | Select-Object -First 1
             if (-not $dist) { throw '未找到 Nuitka 产物目录' }
-            $source = $dist.FullName
+            Pack-Product $dist.FullName 'Live2D-Studio'
           }
-          $archive = "dist/Live2D-Studio-$env:VERSION-windows-x64-$env:PACKAGER.zip"
-          Compress-Archive -Path (Join-Path $source '*') -DestinationPath $archive -CompressionLevel Optimal
-          $raw = [long]((Get-ChildItem $source -Recurse -File | Measure-Object Length -Sum).Sum)
-          $zipped = [long](Get-Item $archive).Length
-          "$env:PACKAGER`t$raw`t$zipped" | Set-Content "dist/size-$env:PACKAGER.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: Live2D-Studio-${{ matrix.packager }}
+          name: Live2D-${{ matrix.packager }}
           path: |
-            dist/Live2D-Studio-${{ needs.meta.outputs.version }}-windows-x64-${{ matrix.packager }}.zip
-            dist/size-${{ matrix.packager }}.txt
+            dist/*.zip
+            dist/size-*.txt
+          if-no-files-found: error
+
+  installer:
+    needs: [meta, build]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Live2D-pyinstaller
+          path: dist
+      - name: Extract payloads
+        shell: pwsh
+        run: |
+          $studio = Get-ChildItem 'dist' -Filter 'Live2D-Studio-*-pyinstaller.zip' | Select-Object -First 1
+          $pet = Get-ChildItem 'dist' -Filter 'Live2D-Pet-*-pyinstaller.zip' | Select-Object -First 1
+          if (-not $studio -or -not $pet) { throw '缺少 PyInstaller 压缩包' }
+          Expand-Archive $studio.FullName -DestinationPath 'dist/Live2DStudio'
+          Expand-Archive $pet.FullName -DestinationPath 'dist/Live2DPet'
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          & $iscc "/DMyAppVersion=$env:VERSION" "script/installer.iss"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Live2D-installer
+          path: dist/installer/*.exe
           if-no-files-found: error
 
   release:
-    needs: [meta, build]
+    needs: [meta, build, installer]
     if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -139,24 +177,32 @@ jobs:
           version = sys.argv[1]
           rows = []
           for path in sorted(Path("dist").glob("size-*.txt")):
-              name, raw, zipped = path.read_text().strip().split("\t")
+              raw, zipped = path.read_text().strip().split("\t")
+              target = path.stem[len("size-"):]
               rows.append(
-                  f"| {name} | {int(raw) / 1048576:.1f} MiB | {int(zipped) / 1048576:.1f} MiB |"
+                  f"| {target} | {int(raw) / 1048576:.1f} MiB | {int(zipped) / 1048576:.1f} MiB |"
+              )
+          for path in sorted(Path("dist").rglob("*.exe")):
+              rows.append(
+                  f"| {path.stem}（安装包） | — | {path.stat().st_size / 1048576:.1f} MiB |"
               )
           print(f"Live2D Studio v{version}（Windows x64）")
           print()
-          print("| 打包器 | 解压后 | zip |")
+          print("| 产物 | 解压后 | 下载 |")
           print("| --- | ---: | ---: |")
           print("\n".join(rows))
           print()
-          print("解压后运行 `Live2D Studio.exe`。")
+          print("- `Live2D Studio.exe`：编辑器，解压后运行。")
+          print("- `Live2D Pet.exe`：桌面桌宠，解压后运行。")
+          print("- `Live2D-Suite-*-Setup.exe`：安装包，一次安装两者并创建快捷方式。")
           PY
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v${{ needs.meta.outputs.version }}" dist/*.zip \
+          files=$(find dist -type f \( -name '*.zip' -o -name '*.exe' \))
+          gh release create "v${{ needs.meta.outputs.version }}" $files \
             --title "v${{ needs.meta.outputs.version }}" \
             --notes-file notes.md \
             --repo "$GITHUB_REPOSITORY"

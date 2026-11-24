@@ -84,7 +84,8 @@ class ModelInfo:
 def read_model_info(document: Moc3Document) -> ModelInfo:
     moc = document.moc
     header = document.header
-    canvas = moc.canvas
+    # Show the staged canvas so unsaved edits are visible here as well.
+    canvas = document.pending_canvas
 
     overview = (
         ("文件", document.path.name),
@@ -99,11 +100,14 @@ def read_model_info(document: Moc3Document) -> ModelInfo:
         ),
         (
             "画布尺寸",
-            f"{canvas.canvas_width:g} × {canvas.canvas_height:g}",
+            f"{canvas.width:g} × {canvas.height:g}" if canvas else "—",
         ),
-        ("像素 / 单位", f"{canvas.pixels_per_unit:g}"),
-        ("画布原点", f"({canvas.origin_x:g}, {canvas.origin_y:g})"),
-        ("画布标记", str(canvas.canvas_flag)),
+        ("像素 / 单位", f"{canvas.pixels_per_unit:g}" if canvas else "—"),
+        (
+            "画布原点",
+            f"({canvas.origin_x:g}, {canvas.origin_y:g})" if canvas else "—",
+        ),
+        ("画布标记", str(canvas.flag) if canvas else "—"),
     )
 
     counts = tuple(

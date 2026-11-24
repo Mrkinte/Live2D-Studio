@@ -47,9 +47,11 @@ class Config:
     程序读取时都能正常工作
     """
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+            self, path: Path | None = None, defaults: dict[str, Any] | None = None
+    ) -> None:
         self.path = Path(path) if path is not None else config_path()
-        self._data = _overlay(DEFAULTS, self._read())
+        self._data = _overlay(DEFAULTS if defaults is None else defaults, self._read())
 
     def _read(self) -> dict[str, Any]:
         try:
