@@ -76,30 +76,38 @@ jobs:
         if: matrix.packager == 'nuitka'
         shell: pwsh
         run: |
-          uv run --no-sync python -m nuitka `
-            --standalone `
-            --enable-plugin=pyside6 `
-            --windows-console-mode=disable `
-            --windows-icon-from-ico=assets/live2d-studio.ico `
-            --company-name=Mrkinte `
-            --product-name="Live2D Studio" `
-            --file-version=${{ needs.meta.outputs.version }}.0 `
-            --product-version=${{ needs.meta.outputs.version }}.0 `
-            --output-dir=dist/nuitka `
-            --output-filename="Live2D Studio.exe" `
-            --include-package-data=live2d `
-            --include-data-files=src/live2d_studio/assets/live2d-studio.ico=live2d_studio/assets/live2d-studio.ico `
-            --nofollow-import-to=numpy `
-            --nofollow-import-to=PIL `
-            --nofollow-import-to=scipy `
-            --nofollow-import-to=pandas `
-            --nofollow-import-to=tkinter `
-            --nofollow-import-to=unittest `
-            --nofollow-import-to=pytest `
-            --noinclude-qt-translations `
-            --assume-yes-for-downloads `
-            --remove-output `
-            run_studio.py
+          $targets = @(
+            @{ Entry = 'run_studio.py';    Name = 'Live2D Studio' },
+            @{ Entry = 'run_pet.py';       Name = 'Live2D Pet' },
+            @{ Entry = 'run_wallpaper.py'; Name = 'Live2D Wallpaper' }
+          )
+          foreach ($target in $targets) {
+            uv run --no-sync python -m nuitka `
+              --standalone `
+              --enable-plugin=pyside6 `
+              --windows-console-mode=disable `
+              --windows-icon-from-ico=assets/live2d-studio.ico `
+              --company-name=Mrkinte `
+              --product-name="$($target.Name)" `
+              --file-version=${{ needs.meta.outputs.version }}.0 `
+              --product-version=${{ needs.meta.outputs.version }}.0 `
+              --output-dir=dist/nuitka `
+              --output-filename="$($target.Name).exe" `
+              --include-package-data=live2d `
+              --include-data-files=src/live2d_studio/assets/live2d-studio.ico=live2d_studio/assets/live2d-studio.ico `
+              --nofollow-import-to=numpy `
+              --nofollow-import-to=PIL `
+              --nofollow-import-to=scipy `
+              --nofollow-import-to=pandas `
+              --nofollow-import-to=tkinter `
+              --nofollow-import-to=unittest `
+              --nofollow-import-to=pytest `
+              --noinclude-qt-translations `
+              --assume-yes-for-downloads `
+              --remove-output `
+              $target.Entry
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Package
         shell: pwsh
         env:
@@ -118,57 +126,65 @@ jobs:
             Pack-Product 'dist/Live2DPet' 'Live2D-Pet'
             Pack-Product 'dist/Live2DWallpaper' 'Live2D-Wallpaper'
           } else {
-            $dist = Get-ChildItem 'dist/nuitka' -Directory -Filter '*.dist' | Select-Object -First 1
-            if (-not $dist) { throw '未找到 Nuitka 产物目录' }
-            Pack-Product $dist.FullName 'Live2D-Studio'
+            $targets = @(
+              @{ Dist = 'dist/nuitka/run_studio.dist';    Name = 'Live2D-Studio';    Stage = 'dist/Live2DStudio' },
+              @{ Dist = 'dist/nuitka/run_pet.dist';       Name = 'Live2D-Pet';       Stage = 'dist/Live2DPet' },
+              @{ Dist = 'dist/nuitka/run_wallpaper.dist'; Name = 'Live2D-Wallpaper'; Stage = 'dist/Live2DWallpaper' }
+            )
+            foreach ($target in $targets) {
+              if (-not (Test-Path $target.Dist)) { throw "缺少 Nuitka 产物目录 $($target.Dist)" }
+              Pack-Product $target.Dist $target.Name
+              New-Item -ItemType Directory -Force $target.Stage | Out-Null
+              Copy-Item -Path "$($target.Dist)\*" -Destination $target.Stage -Recurse -Force
+            }
           }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Live2D-${{ matrix.packager }}
-          path: |
-            dist/*.zip
-            dist/size-*.txt
-          if-no-files-found: error
-
-  installer:
-    needs: [meta, build]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Live2D-pyinstaller
-          path: dist
-      - name: Extract payloads
-        shell: pwsh
-        run: |
-          $studio = Get-ChildItem 'dist' -Filter 'Live2D-Studio-*-pyinstaller.zip' | Select-Object -First 1
-          $pet = Get-ChildItem 'dist' -Filter 'Live2D-Pet-*-pyinstaller.zip' | Select-Object -First 1
-          $wallpaper = Get-ChildItem 'dist' -Filter 'Live2D-Wallpaper-*-pyinstaller.zip' | Select-Object -First 1
-          if (-not $studio -or -not $pet -or -not $wallpaper) { throw '缺少 PyInstaller 压缩包' }
-          Expand-Archive $studio.FullName -DestinationPath 'dist/Live2DStudio'
-          Expand-Archive $pet.FullName -DestinationPath 'dist/Live2DPet'
-          Expand-Archive $wallpaper.FullName -DestinationPath 'dist/Live2DWallpaper'
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
-      - name: Build installer
+      - name: Build suite installer
         shell: pwsh
         env:
+          PACKAGER: ${{ matrix.packager }}
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          & $iscc "/DMyAppVersion=$env:VERSION" "script/installer.iss"
-      - uses: actions/upload-artifact@v4
+          & $iscc "/DMyAppVersion=$env:VERSION" "/DPayloadFlavor=-windows-x64-$env:PACKAGER" "script/installer.iss"
+      - name: Upload studio
+        uses: actions/upload-artifact@v4
         with:
-          name: Live2D-installer
+          name: studio-${{ matrix.packager }}
+          path: |
+            dist/Live2D-Studio-*-${{ matrix.packager }}.zip
+            dist/size-Live2D-Studio-${{ matrix.packager }}.txt
+          if-no-files-found: error
+      - name: Upload pet
+        uses: actions/upload-artifact@v4
+        with:
+          name: pet-${{ matrix.packager }}
+          path: |
+            dist/Live2D-Pet-*-${{ matrix.packager }}.zip
+            dist/size-Live2D-Pet-${{ matrix.packager }}.txt
+          if-no-files-found: error
+      - name: Upload wallpaper
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallpaper-${{ matrix.packager }}
+          path: |
+            dist/Live2D-Wallpaper-*-${{ matrix.packager }}.zip
+            dist/size-Live2D-Wallpaper-${{ matrix.packager }}.txt
+          if-no-files-found: error
+      - name: Upload suite
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-${{ matrix.packager }}
           path: dist/installer/*.exe
           if-no-files-found: error
 
   release:
-    needs: [meta, build, installer]
+    needs: [meta, build]
     if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -176,7 +192,7 @@ jobs:
       - name: Build release notes
         shell: bash
         run: |
-          python3 - "${{ needs.meta.outputs.version }}" <<'PY' > notes.md
+          python3 - "${{ needs.meta.outputs.version }}" <<'PY' > product-notes.md
           import sys
           from pathlib import Path
 
@@ -198,11 +214,14 @@ jobs:
           print("| --- | ---: | ---: |")
           print("\n".join(rows))
           print()
-          print("- `Live2D Studio.exe`：编辑器，解压后运行。")
-          print("- `Live2D Pet.exe`：桌面桌宠，解压后运行。")
-          print("- `Live2D Wallpaper.exe`：桌面动态壁纸，解压后运行并在设置窗口选择模型。")
+          print("- 每个组件提供 `-windows-x64-pyinstaller.zip` 与 `-windows-x64-nuitka.zip` 两种构建，解压后运行。")
           print("- `Live2D-Suite-*-Setup.exe`：安装包，一次安装三个组件并创建快捷方式。")
           PY
+          {
+            sed '/<!--/,/-->/d' script/UPDATE.md
+            printf '\n\n---\n\n'
+            cat product-notes.md
+          } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish release
         env:

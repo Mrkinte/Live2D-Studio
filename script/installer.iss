@@ -16,6 +16,10 @@
   #define MyAppVersion "0.0.0"
 #endif
 
+#ifndef PayloadFlavor
+  #define PayloadFlavor ""
+#endif
+
 #define ProjectRoot ".."
 #define AppName "Live2D Suite"
 #define AppPublisher "Mrkinte"
@@ -35,7 +39,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
 OutputDir={#ProjectRoot}\dist\installer
-OutputBaseFilename=Live2D-Suite-{#MyAppVersion}-Setup
+OutputBaseFilename=Live2D-Suite-{#MyAppVersion}{#PayloadFlavor}-Setup
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
