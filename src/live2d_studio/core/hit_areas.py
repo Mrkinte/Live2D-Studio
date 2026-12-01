@@ -9,16 +9,12 @@ The MOC3 file is never modified.
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import shutil
-import tempfile
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from .fileio import create_backup, motion_stem, write_json_atomic
 from .model3 import motion_groups, read_model3
 
 # HitAreas Name / motion group names may be Chinese (or other Unicode words).
@@ -52,15 +48,6 @@ def camel_to_snake(value: str) -> str:
     return value.lower()
 
 
-def _motion_file_stem(file_name: str) -> str:
-    name = Path(file_name).name
-    if name.endswith(".motion3.json"):
-        return name[: -len(".motion3.json")]
-    if name.endswith(".json"):
-        return name[: -len(".json")]
-    return Path(name).stem
-
-
 def group_for_action(action: str, groups: dict[str, tuple[str, ...]]) -> str | None:
     """Find the motion group for an ASCII Touch action.
 
@@ -73,7 +60,7 @@ def group_for_action(action: str, groups: dict[str, tuple[str, ...]]) -> str | N
     target = action.lower()
     for group, files in groups.items():
         for file_name in files:
-            if _motion_file_stem(file_name).lower() == target:
+            if motion_stem(file_name).lower() == target:
                 return group
     return None
 
@@ -209,35 +196,8 @@ def save_hit_areas(
         raise HitAreaError("\n".join(errors))
 
     data["HitAreas"] = build_hit_areas(binding_list)
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    backup = _next_backup_path(path)
-    try:
-        shutil.copy2(path, backup)
-    except OSError as exc:
-        raise HitAreaError(f"无法创建备份：{backup}") from exc
-
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    backup = create_backup(path, error_cls=HitAreaError)
+    write_json_atomic(
+        path, data, error_cls=HitAreaError, label="model3.json"
     )
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise HitAreaError(f"写入 model3.json 失败：{exc}") from exc
     return backup, binding_list
-
-
-def _next_backup_path(path: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    candidate = path.with_name(f"{path.name}.bak-{stamp}")
-    suffix = 1
-    while candidate.exists():
-        candidate = path.with_name(f"{path.name}.bak-{stamp}-{suffix}")
-        suffix += 1
-    return candidate

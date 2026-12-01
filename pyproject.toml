@@ -16,8 +16,9 @@ dependencies = [
 ]
 
 [project.scripts]
-live2d-studio = "live2d_studio.app:main"
+live2d-studio = "live2d_studio.studio.app:main"
 live2d-pet = "live2d_studio.pet.app:main"
+live2d-wallpaper = "live2d_studio.wallpaper.app:main"
 
 [build-system]
 requires = ["uv_build>=0.11.15,<0.12.0"]

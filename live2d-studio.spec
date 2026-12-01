@@ -76,18 +76,7 @@ VERSION_INFO = _version_info(VERSION)
 datas = collect_data_files("live2d")
 datas += [(str(ROOT / "src" / "live2d_studio" / "assets" / "live2d-studio.ico"), "live2d_studio/assets")]
 binaries = collect_dynamic_libs("live2d")
-# core/__init__.py 按需懒加载子模块，PyInstaller 静态分析看不到，需显式声明
-hiddenimports = [
-    "live2d_studio.core.backup",
-    "live2d_studio.core.hit_areas",
-    "live2d_studio.core.manifest",
-    "live2d_studio.core.moc3_document",
-    "live2d_studio.core.model3",
-    "live2d_studio.core.model_info",
-    "live2d_studio.core.motion3",
-    "live2d_studio.core.params",
-    "live2d_studio.core.update",
-]
+hiddenimports = []
 
 excludes = [
     "tkinter",

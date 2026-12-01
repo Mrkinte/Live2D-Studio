@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from live2d_studio.pet.manifest import (
+from live2d_studio.core.atlas_manifest import (
     DEFAULT_DURATION_MS,
     ManifestMotion,
     motion_duration_ms,

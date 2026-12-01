@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from live2d_studio.core.backup import (
+from live2d_studio.studio.domain.backup import (
     delete_backups,
     find_backups,
     is_backup,

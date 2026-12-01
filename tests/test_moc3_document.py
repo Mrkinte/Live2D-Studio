@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core.moc3_document import (
+from live2d_studio.studio.domain.moc3_document import (
     Moc3Document,
     Moc3Error,
     PatchError,
@@ -271,10 +271,10 @@ def test_atomic_replace_falls_back_to_direct_patch(
         raise PermissionError("simulated ACL/AV denial")
 
     monkeypatch.setattr(
-        "live2d_studio.core.moc3_document.os.replace", deny_replace
+        "live2d_studio.studio.domain.moc3_document.os.replace", deny_replace
     )
     monkeypatch.setattr(
-        "live2d_studio.core.moc3_document.time.sleep", lambda _: None
+        "live2d_studio.studio.domain.moc3_document.time.sleep", lambda _: None
     )
 
     backup = doc.apply()

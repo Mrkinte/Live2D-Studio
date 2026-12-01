@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core.motion3 import (
+from live2d_studio.studio.domain.motion3 import (
     Motion3,
     Motion3Error,
     MotionCurve,

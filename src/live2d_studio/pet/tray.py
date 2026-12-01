@@ -76,23 +76,19 @@ class PetTray(QSystemTrayIcon):
         self._toggle_action = QAction("隐藏桌宠", menu)
         self._toggle_action.triggered.connect(window.toggle_visible)
 
-        # ---- 换装 / 表情 / 动作（来自 .live2d.json） ----
         self._wardrobe_menu = QMenu("换装", menu)
         self._expression_menu = QMenu("表情", menu)
         self._motion_menu = QMenu("动作", menu)
 
-        # ---- 台词与声音 ----
-        self._speech_menu = QMenu("台词", menu)
-        self._line_action = QAction("自动台词", self._speech_menu)
+        self._line_action = QAction("自动播放", menu)
         self._line_action.setCheckable(True)
         self._line_action.setChecked(bool(config.get("line.enabled", True)))
         self._line_action.toggled.connect(self._on_line_toggled)
-        self._bubble_action = QAction("台词气泡", self._speech_menu)
+
+        self._bubble_action = QAction("台词气泡", menu)
         self._bubble_action.setCheckable(True)
         self._bubble_action.setChecked(bool(config.get("bubble.enabled", True)))
         self._bubble_action.toggled.connect(self._on_bubble_toggled)
-        self._speech_menu.addAction(self._line_action)
-        self._speech_menu.addAction(self._bubble_action)
 
         self._voice_action = QAction("播放声音", menu)
         self._voice_action.setCheckable(True)
@@ -110,7 +106,6 @@ class PetTray(QSystemTrayIcon):
         self._autostart_action.setVisible(autostart.SUPPORTED)
         self._autostart_action.toggled.connect(self._on_autostart_toggled)
 
-        # ---- 窗口 ----
         self._window_menu = QMenu("窗口", menu)
         self._resize_action = QAction("编辑尺寸", self._window_menu)
         self._resize_action.setCheckable(True)
@@ -127,11 +122,11 @@ class PetTray(QSystemTrayIcon):
         self._window_menu.addAction(self._top_action)
         self._window_menu.addAction(self._snap_action)
 
-        reload_action = QAction("重新加载模型", menu)
-        reload_action.triggered.connect(window.reload_model)
-
         open_action = QAction("打开模型…", menu)
         open_action.triggered.connect(self._on_open_model)
+
+        reload_action = QAction("重新加载模型", menu)
+        reload_action.triggered.connect(window.reload_model)
 
         studio_action = QAction("打开 Live2D Studio", menu)
         studio_action.triggered.connect(self._on_open_studio)
@@ -145,15 +140,16 @@ class PetTray(QSystemTrayIcon):
         menu.addMenu(self._expression_menu)
         menu.addMenu(self._motion_menu)
         menu.addSeparator()
-        menu.addMenu(self._speech_menu)
+        menu.addAction(self._line_action)
+        menu.addAction(self._bubble_action)
         menu.addAction(self._voice_action)
         menu.addAction(self._cursor_action)
         menu.addAction(self._autostart_action)
         menu.addSeparator()
         menu.addMenu(self._window_menu)
         menu.addSeparator()
-        menu.addAction(reload_action)
         menu.addAction(open_action)
+        menu.addAction(reload_action)
         menu.addAction(studio_action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -166,8 +162,6 @@ class PetTray(QSystemTrayIcon):
         window.model_changed.connect(self._on_model_changed)
 
         self._rebuild_model_menus()
-
-    # ---- 菜单状态 ----
 
     def _sync_labels(self) -> None:
         self._toggle_action.setText(
@@ -258,8 +252,6 @@ class PetTray(QSystemTrayIcon):
                 submenu.addAction(action)
 
         menu.menuAction().setVisible(bool(self._window.motion_sections))
-
-    # ---- 开关 ----
 
     def _on_bubble_toggled(self, enabled: bool) -> None:
         self._config.set("bubble.enabled", bool(enabled))

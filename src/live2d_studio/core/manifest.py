@@ -1,30 +1,26 @@
 """Build the website manifest (``<model>.live2d.json``) for a model folder.
 
-The manifest is what the Atlas frontend reads:  motion aliases and groups,
-expression aliases, wardrobe groups grouped by parameter, optional bubble texts
-and default choices.  Everything here is derived from ``model3.json``, the
-registered ``.exp3.json`` expressions and the manifest itself when re-exporting,
-so editing keeps working when the model changes.
-
-Unchecked entries are not written to ``motions``/``expressions``/``wardrobe``
-(the site would still display them if they were).  They are instead recorded
-under ``excluded`` with stable natural keys, so importing the manifest again
-restores the same selection for further editing.
+Unchecked entries are stored under ``excluded`` with stable keys, so importing
+the manifest again restores the same selection.
 """
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import re
-import shutil
-import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from .expressions import read_expression
+from .fileio import (
+    create_backup,
+    model_stem,
+    motion_stem,
+    read_json_object,
+    read_json_optional,
+    write_json_atomic,
+)
 from .model3 import MotionEntry, motion_entries, read_model3
 
 MANIFEST_FORMAT = "atlas-live2d-manifest"
@@ -74,21 +70,11 @@ class ManifestPlan:
 def manifest_path(model3_path: str | Path) -> Path:
     """``.../foo.model3.json`` → ``.../foo.live2d.json``."""
     path = Path(model3_path).expanduser().resolve()
-    return path.with_name(f"{_model_stem(path)}{MANIFEST_SUFFIX}")
+    return path.with_name(f"{model_stem(path)}{MANIFEST_SUFFIX}")
 
 
 def load_manifest(path: str | Path) -> dict:
-    """Read a manifest for re-editing; raises :class:`ManifestError` on bad JSON."""
-    target = Path(path).expanduser().resolve()
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ManifestError(f"无法读取清单：{target}") from exc
-    except json.JSONDecodeError as exc:
-        raise ManifestError(f"清单格式错误：{exc}") from exc
-    if not isinstance(data, dict):
-        raise ManifestError("清单根节点不是对象")
-    return data
+    return read_json_object(path, error_cls=ManifestError, label="清单")
 
 
 def plan_manifest(
@@ -113,7 +99,7 @@ def plan_manifest(
 
     plan = ManifestPlan(
         model3_path=path,
-        name=_text((source or {}).get("name")) or _model_stem(path),
+        name=_text((source or {}).get("name")) or model_stem(path),
         default_duration=default_duration,
     )
     plan.rows = _build_rows(entries, source, excluded)
@@ -125,30 +111,13 @@ def plan_manifest(
 
 
 def write_manifest(plan: ManifestPlan, target: str | Path | None = None) -> Path:
-    """Write (or replace) the manifest, backing up an existing file."""
-    target_path = (
-        Path(target).expanduser().resolve() if target else plan.target
-    )
+    target_path = Path(target).expanduser().resolve() if target else plan.target
     data = manifest_dict(plan)
-
-    try:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-        if target_path.exists():
-            shutil.copy2(target_path, _next_backup_path(target_path))
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{target_path.name}.", suffix=".tmp", dir=str(target_path.parent)
-        )
-        os.close(fd)
-        tmp = Path(tmp_name)
-        try:
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, target_path)
-        except OSError:
-            tmp.unlink(missing_ok=True)
-            raise
-    except OSError as exc:
-        raise ManifestError(f"写入清单失败：{target_path}（{exc}）") from exc
+    if target_path.exists():
+        create_backup(target_path, error_cls=ManifestError)
+    write_json_atomic(
+        target_path, data, error_cls=ManifestError, label="清单"
+    )
     return target_path
 
 
@@ -526,38 +495,8 @@ def _build_expressions(
 def _read_expression_binding(
     exp_path: Path,
 ) -> tuple[str, dict[str, float] | None]:
-    """``(kind, values)`` of an expression; values is None when not wardrobeable."""
-    try:
-        data = json.loads(exp_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return "", None
-    if not isinstance(data, dict):
-        return "", None
-
-    kind = ""
-    meta = data.get("Meta")
-    if isinstance(meta, dict) and meta.get("studioKind") in ("expression", "wardrobe"):
-        kind = meta["studioKind"]
-
-    parameters = data.get("Parameters")
-    if not isinstance(parameters, list) or not parameters:
-        return kind, None
-
-    values: dict[str, float] = {}
-    for item in parameters:
-        if not isinstance(item, dict):
-            return kind, None
-        parameter_id = _text(item.get("Id"))
-        blend = item.get("Blend", "Add")
-        if not parameter_id or blend not in ("Add",):
-            return kind, None
-        try:
-            number = float(item.get("Value"))
-        except (TypeError, ValueError):
-            return kind, None
-        values[parameter_id] = values.get(parameter_id, 0.0) + number
-
-    return kind, (values or None)
+    data = read_expression(exp_path)
+    return data.kind, data.values
 
 
 def _existing_wardrobe(
@@ -726,11 +665,7 @@ def _default_entry_motion(rows: Sequence[MotionRow]) -> str:
 
 
 def _load_existing(path: Path) -> dict | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
+    return read_json_optional(path)
 
 
 def _read_excluded(manifest: dict | None) -> dict[str, set[str]]:
@@ -794,18 +729,7 @@ def _group_name(
 
 
 def _motion_id(file: str) -> str:
-    """``motions/idle.motion3.json`` → ``idle``."""
-    name = Path(file).name
-    if name.lower().endswith(".motion3.json"):
-        return name[: -len(".motion3.json")]
-    return Path(name).stem
-
-
-def _model_stem(path: Path) -> str:
-    name = path.name
-    if name.lower().endswith(".model3.json"):
-        return name[: -len(".model3.json")]
-    return path.stem
+    return motion_stem(file)
 
 
 def _text(value: object) -> str:
@@ -843,14 +767,4 @@ def _unique_id(value: str, used: set[str]) -> str:
         candidate = base[: ID_MAX_LENGTH - len(suffix)] + suffix
         counter += 1
     used.add(candidate)
-    return candidate
-
-
-def _next_backup_path(path: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    candidate = path.with_name(f"{path.name}.bak-{stamp}")
-    suffix = 1
-    while candidate.exists():
-        candidate = path.with_name(f"{path.name}.bak-{stamp}-{suffix}")
-        suffix += 1
     return candidate

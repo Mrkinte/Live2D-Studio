@@ -4,7 +4,7 @@
 
 ## 文档
 
-- [Live2D Studio](https://mrkinte.github.io/Atlas-Docs/docs/live2d-studio.html)
+- [Live2D Studio](https://mrkinte.github.io/Live2D-Studio-Docs/)
 
 - [Atlas - 个人NAS导航页](https://mrkinte.github.io/Atlas-Docs/docs/introduction.html)
 
@@ -21,13 +21,21 @@
 
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/)
-- 支持 Windows / Linux / macOS 
+- 支持 Windows
 
 ## 安装与运行
 
 ```bash
 uv sync
+
+# 编辑器
 uv run live2d-studio
+
+# 桌宠
+uv run live2d-pet
+
+# 动态壁纸
+uv run live2d-wallpaper
 ```
 
 ## 配置文件
@@ -35,8 +43,6 @@ uv run live2d-studio
 配置保存在用户配置目录，首次运行会自动创建：
 
 - Windows：`%APPDATA%\live2d-studio\config.json`
-- macOS：`~/Library/Application Support/live2d-studio/config.json`
-- Linux：`$XDG_CONFIG_HOME/live2d-studio/config.json`，未设置时为 `~/.config/live2d-studio/config.json`
 
 ```json
 {
@@ -51,10 +57,13 @@ uv run live2d-studio
 
 ```text
 src/live2d_studio/
-  app.py            # 入口、命令行参数、主题初始化
-  config.py         # JSON 配置读写
-  core/             # MOC3、model3.json、motion3、参数、清单等无 Qt 逻辑
-  ui/               # 主窗口、各面板、预览画布、对话框与主题
+  __init__.py       # 版本与图标路径
+  config.py         # JSON 配置读写（三个应用共享）
+  core/             # 无 Qt 的共享逻辑：model3.json、Atlas 清单、HitAreas、Release 元数据
+  runtime/          # 三个应用共享的 Qt 组件：画布、音频、自启、模型元数据、更新检查
+  studio/           # 编辑器：入口、命令参数、ui/ 与 Studio 专属 domain/
+  pet/              # 桌面桌宠
+  wallpaper/        # 桌面动态壁纸
 tests/              # pytest 测试
 assets/             # 发布图标
 src/live2d_studio/assets/  # 运行时图标

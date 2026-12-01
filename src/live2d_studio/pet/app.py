@@ -12,7 +12,7 @@ from PySide6.QtGui import QFont, QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from .. import ICON_PATH
-from .audio import MotionAudio
+from ..runtime.audio import MotionAudio
 from .config import PetConfig
 from .cursor import GlobalCursorTracker
 from .scheduler import LineScheduler
@@ -121,7 +121,6 @@ def main(argv: list[str] | None = None) -> int:
 
     audio = MotionAudio(config)
     window = PetWindow(config, model_path, audio)
-    window.canvas.set_lipsync_source(audio.sample_lipsync)
     tracker = GlobalCursorTracker(window.canvas)
     scheduler = LineScheduler(window.lines, config)
     tray = PetTray(window, scheduler, tracker, config, icon)

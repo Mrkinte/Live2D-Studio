@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import filecmp
-import json
-import os
 import shutil
-import tempfile
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
+
+from .fileio import motion_stem, read_json_object, write_json_atomic
 
 
 class Model3Error(Exception):
@@ -37,23 +35,13 @@ class MotionEntry:
 
     @property
     def display_name(self) -> str:
-        name = Path(self.file).name
-        if name.endswith(".motion3.json"):
-            return name[: -len(".motion3.json")]
-        return Path(name).stem
+        return motion_stem(self.file)
 
 
 def read_model3(path: str | Path) -> dict:
-    p = Path(path).expanduser().resolve()
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise Model3Error(f"无法读取 model3.json：{p}") from exc
-    except json.JSONDecodeError as exc:
-        raise Model3Error(f"model3.json 格式错误：{exc}") from exc
-    if not isinstance(data, dict):
-        raise Model3Error("model3.json 根节点不是对象")
-    return data
+    return read_json_object(
+        path, error_cls=Model3Error, label="model3.json"
+    )
 
 
 def motion_groups(data: dict) -> dict[str, tuple[str, ...]]:
@@ -230,35 +218,10 @@ def _unique_sound_target(directory: Path, source: Path) -> Path:
 
 
 def _write_model3(path: Path, data: dict) -> None:
-    """Timestamped backup plus atomic replace, keeping UTF-8 and 2-space JSON."""
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    backup = _next_backup_path(path)
-    try:
-        shutil.copy2(path, backup)
-    except OSError as exc:
-        raise Model3Error(f"无法创建备份：{backup}") from exc
-
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    write_json_atomic(
+        path,
+        data,
+        error_cls=Model3Error,
+        label="model3.json",
+        backup=True,
     )
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise Model3Error(f"写入 model3.json 失败：{exc}") from exc
-
-
-def _next_backup_path(path: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    candidate = path.with_name(f"{path.name}.bak-{stamp}")
-    suffix = 1
-    while candidate.exists():
-        candidate = path.with_name(f"{path.name}.bak-{stamp}-{suffix}")
-        suffix += 1
-    return candidate

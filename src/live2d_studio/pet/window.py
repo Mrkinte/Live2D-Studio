@@ -2,28 +2,29 @@
 
 from __future__ import annotations
 
+import ctypes
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from ..core.hit_areas import read_hit_areas
-from ..core.manifest import load_manifest, manifest_path
-from ..core.model3 import motion_groups, read_model3
-from .audio import MotionAudio
-from .bubble import SpeechBubble
-from .canvas import PetCanvas
-from .config import load_outfits, save_outfits
-from .lines import LineEntry, find_line, lines_from
-from .manifest import (
+from ..core.atlas_manifest import (
     ManifestMotion,
     PetManifest,
     motion_duration_ms,
-    parse_manifest,
     resolve_outfits,
     wardrobe_values,
 )
+from ..core.hit_areas import read_hit_areas
+from ..core.model3 import motion_groups
+from ..runtime.audio import MotionAudio
+from ..runtime.model_session import read_model_metadata
+from .bubble import SpeechBubble
+from ..runtime.canvas import ModelCanvas
+from .config import load_outfits, save_outfits
+from .lines import LineEntry, find_line, lines_from
 
 PLACEHOLDER_SIZE = (360, 480)
 DRAG_THRESHOLD = 4
@@ -32,6 +33,35 @@ RESIZE_MARGIN = 8
 MIN_HEIGHT = 120
 MIN_WIDTH = 90
 FRAME_COLOR = "#3B82F6"
+
+CLICK_THROUGH_ALPHA = 8
+CLICK_THROUGH_INTERVAL_MS = 30
+
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+
+_user32 = None
+
+
+def _win32():
+    """Lazily bind the user32 style calls used for click-through."""
+    global _user32
+    if _user32 is None:
+        if sys.platform != "win32":
+            raise OSError("Win32 API is only available on Windows")
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        pointer = ctypes.sizeof(ctypes.c_void_p) == 8
+        style_type = ctypes.c_longlong if pointer else ctypes.c_long
+        user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongPtrW.restype = style_type
+        user32.SetWindowLongPtrW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            style_type,
+        ]
+        user32.SetWindowLongPtrW.restype = style_type
+        _user32 = user32
+    return _user32
 
 
 class _ResizeFrame(QWidget):
@@ -91,6 +121,7 @@ class PetWindow(QWidget):
         self._resize_start: QRect | None = None
         self._resize_ratio = 1.0
         self._edge_snap = bool(config.get("window.edge_snap", True))
+        self._click_through = False
 
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
         self._always_on_top = bool(config.get("window.always_on_top", True))
@@ -101,7 +132,7 @@ class PetWindow(QWidget):
         self.setAutoFillBackground(False)
         self.setMouseTracking(True)
 
-        self.canvas = PetCanvas(self)
+        self.canvas = ModelCanvas(self)
         self.canvas.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -116,6 +147,10 @@ class PetWindow(QWidget):
 
         self.canvas.model_loaded.connect(self._on_model_loaded)
         self.canvas.load_model(self._model3_path)
+
+        self._click_timer = QTimer(self)
+        self._click_timer.setInterval(CLICK_THROUGH_INTERVAL_MS)
+        self._click_timer.timeout.connect(self._refresh_click_through)
 
     # ---- 数据 ----
 
@@ -148,18 +183,11 @@ class PetWindow(QWidget):
         return self._expression
 
     def _read_metadata(self) -> None:
-        try:
-            data = read_model3(self._model3_path)
-        except Exception:
-            data = {}
-        self._model3_data = data
-        self._bindings = read_hit_areas(data) if data else []
-        self._groups = motion_groups(data) if data else {}
-        try:
-            manifest_data = load_manifest(manifest_path(self._model3_path))
-        except Exception:
-            manifest_data = None
-        self._manifest = parse_manifest(manifest_data, data, self._model3_path)
+        metadata = read_model_metadata(self._model3_path)
+        self._model3_data = metadata.data or {}
+        self._bindings = read_hit_areas(self._model3_data) if self._model3_data else []
+        self._groups = motion_groups(self._model3_data) if self._model3_data else {}
+        self._manifest = metadata.manifest
         self._lines = lines_from(self._manifest, self._model3_path)
         self._outfits = resolve_outfits(
             self._manifest, load_outfits(self._config, self._model3_path)
@@ -546,6 +574,52 @@ class PetWindow(QWidget):
     def toggle_visible(self) -> None:
         self.set_pet_visible(not self.isVisible())
 
+    # ---- 鼠标穿透 ----
+
+    def _refresh_click_through(self) -> None:
+        """光标压在透明像素上时，让整个窗口对鼠标透明。
+
+        ``WM_NCHITTEST`` 返回 ``HTTRANSPARENT`` 只在同一线程内生效，跨进程
+        （桌面、浏览器等）会直接丢掉点击，所以这里按光标位置的 alpha 动态
+        切换 ``WS_EX_TRANSPARENT``。
+        """
+        if sys.platform != "win32" or not self.isVisible():
+            return
+        if self._resize_mode or self._press_global is not None:
+            # 调整尺寸或拖动过程中必须保持可交互。
+            self._set_click_through(False)
+            return
+        local = self.mapFromGlobal(QCursor.pos())
+        if not self.rect().contains(local):
+            self._set_click_through(False)
+            return
+        dpr = self.canvas.devicePixelRatioF()
+        alpha = self.canvas.alpha_at(int(local.x() * dpr), int(local.y() * dpr))
+        self._set_click_through(alpha is not None and alpha <= CLICK_THROUGH_ALPHA)
+
+    def _set_click_through(self, enabled: bool) -> None:
+        if enabled == self._click_through:
+            return
+        self._click_through = enabled
+        self._apply_click_through_style()
+
+    def _apply_click_through_style(self) -> None:
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.winId())
+        if not hwnd:
+            return
+        try:
+            user32 = _win32()
+        except OSError:
+            return
+        ex_style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        if self._click_through:
+            ex_style |= WS_EX_TRANSPARENT
+        else:
+            ex_style &= ~WS_EX_TRANSPARENT
+        user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style)
+
     # ---- Qt 事件 ----
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -554,8 +628,14 @@ class PetWindow(QWidget):
         if handle is not None and not self._screen_connected:
             handle.screenChanged.connect(self._on_screen_changed)
             self._screen_connected = True
+        # 原生窗口可能刚被重建，先清掉穿透样式再由定时器重新判定。
+        self._click_through = False
+        self._apply_click_through_style()
+        self._click_timer.start()
+        self._refresh_click_through()
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        self._click_timer.stop()
         self.bubble.hide()
         super().hideEvent(event)
 

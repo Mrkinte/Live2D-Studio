@@ -69,6 +69,9 @@ jobs:
       - name: Build Pet with PyInstaller
         if: matrix.packager == 'pyinstaller'
         run: uv run --frozen pyinstaller --noconfirm --clean live2d-pet.spec
+      - name: Build Wallpaper with PyInstaller
+        if: matrix.packager == 'pyinstaller'
+        run: uv run --frozen pyinstaller --noconfirm --clean live2d-wallpaper.spec
       - name: Build with Nuitka
         if: matrix.packager == 'nuitka'
         shell: pwsh
@@ -113,6 +116,7 @@ jobs:
           if ($env:PACKAGER -eq 'pyinstaller') {
             Pack-Product 'dist/Live2DStudio' 'Live2D-Studio'
             Pack-Product 'dist/Live2DPet' 'Live2D-Pet'
+            Pack-Product 'dist/Live2DWallpaper' 'Live2D-Wallpaper'
           } else {
             $dist = Get-ChildItem 'dist/nuitka' -Directory -Filter '*.dist' | Select-Object -First 1
             if (-not $dist) { throw '未找到 Nuitka 产物目录' }
@@ -140,9 +144,11 @@ jobs:
         run: |
           $studio = Get-ChildItem 'dist' -Filter 'Live2D-Studio-*-pyinstaller.zip' | Select-Object -First 1
           $pet = Get-ChildItem 'dist' -Filter 'Live2D-Pet-*-pyinstaller.zip' | Select-Object -First 1
-          if (-not $studio -or -not $pet) { throw '缺少 PyInstaller 压缩包' }
+          $wallpaper = Get-ChildItem 'dist' -Filter 'Live2D-Wallpaper-*-pyinstaller.zip' | Select-Object -First 1
+          if (-not $studio -or -not $pet -or -not $wallpaper) { throw '缺少 PyInstaller 压缩包' }
           Expand-Archive $studio.FullName -DestinationPath 'dist/Live2DStudio'
           Expand-Archive $pet.FullName -DestinationPath 'dist/Live2DPet'
+          Expand-Archive $wallpaper.FullName -DestinationPath 'dist/Live2DWallpaper'
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
       - name: Build installer
@@ -194,7 +200,8 @@ jobs:
           print()
           print("- `Live2D Studio.exe`：编辑器，解压后运行。")
           print("- `Live2D Pet.exe`：桌面桌宠，解压后运行。")
-          print("- `Live2D-Suite-*-Setup.exe`：安装包，一次安装两者并创建快捷方式。")
+          print("- `Live2D Wallpaper.exe`：桌面动态壁纸，解压后运行并在设置窗口选择模型。")
+          print("- `Live2D-Suite-*-Setup.exe`：安装包，一次安装三个组件并创建快捷方式。")
           PY
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish release

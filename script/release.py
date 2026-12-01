@@ -4,7 +4,7 @@
 版本唯一来源是 git tag（vX.Y.Z）。正式发版由本脚本写入版本文件、提交、打标签并推送，
 Windows 打包与 Release 发布由 .github/workflows/release.yml 完成。
 
-本地开发可用 ``--build installer`` 一次完成「Studio + 桌宠 PyInstaller 打包 + Inno 安装包」，
+本地开发可用 ``--build installer`` 一次完成「Studio + 桌宠 + 壁纸 PyInstaller 打包 + Inno 安装包」，
 用于快速验证 installer.iss，无需走 GitHub Actions。
 """
 
@@ -201,7 +201,7 @@ def build_installer(version: str) -> None:
         die("未找到 Inno Setup 的 ISCC.exe，请安装 Inno Setup 6 或把 ISCC 加入 PATH")
     missing = [
         name
-        for name in ("Live2DStudio", "Live2DPet")
+        for name in ("Live2DStudio", "Live2DPet", "Live2DWallpaper")
         if not (DIST_DIR / name).is_dir()
     ]
     if missing:
@@ -227,6 +227,7 @@ def build_installer(version: str) -> None:
 PYINSTALLER_TARGETS = (
     ("live2d-studio.spec", "Live2DStudio", "Studio"),
     ("live2d-pet.spec", "Live2DPet", "桌宠"),
+    ("live2d-wallpaper.spec", "Live2DWallpaper", "壁纸"),
 )
 
 
@@ -370,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("none", "pyinstaller", "nuitka", "both", "installer"),
         default="none",
         help=(
-            "开发版本地打包目标：none；pyinstaller（Studio + 桌宠）；nuitka（仅 Studio）；"
+            "开发版本地打包目标：none；pyinstaller（Studio + 桌宠 + 壁纸）；nuitka（仅 Studio）；"
             "both；installer（PyInstaller + Inno 安装包，用于本地验证 installer.iss）"
         ),
     )

@@ -6,20 +6,19 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core import (
+from live2d_studio.core.hit_areas import (
     HitAreaBinding,
     HitAreaError,
-    Moc3Document,
     camel_to_snake,
     group_for_action,
     merge_bindings,
-    motion_groups,
     read_hit_areas,
-    read_model3,
     save_hit_areas,
     suggest_touch_bindings,
     validate_bindings,
 )
+from live2d_studio.core.model3 import motion_groups, read_model3
+from live2d_studio.studio.domain.moc3_document import Moc3Document
 
 MODEL_DIR = Path(
     r"C:\Users\Marjin\Documents\DeepSeek Harness\hide-moc3\test\aersasi_3"

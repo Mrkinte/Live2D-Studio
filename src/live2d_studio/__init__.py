@@ -12,7 +12,7 @@ def _locate_icon() -> Path:
     if local.is_file():
         return local
 
-    # 打包器会把数据放在 <dist>/live2d_studio/assets，模块路径在冻结环境里不可靠
+    # 冻结环境下模块路径不可靠，按打包目录查找资源
     roots = [Path(sys.executable).resolve().parent]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:

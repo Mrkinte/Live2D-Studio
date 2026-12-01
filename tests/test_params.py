@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core.moc3_document import Moc3Document
-from live2d_studio.core.params import (
+from live2d_studio.studio.domain.moc3_document import Moc3Document
+from live2d_studio.studio.domain.params import (
     ExpressionError,
     build_expression,
     dumps_expression,

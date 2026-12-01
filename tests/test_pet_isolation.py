@@ -6,11 +6,10 @@ import subprocess
 import sys
 
 BANNED_MODULES = (
-    "live2d_studio.ui",
+    "live2d_studio.studio",
+    "live2d_studio.studio.ui",
+    "live2d_studio.studio.domain",
     "qfluentwidgets",
-    "live2d_studio.core.moc3_document",
-    "live2d_studio.core.params",
-    "live2d_studio.core.motion3",
 )
 
 _CHECK = """

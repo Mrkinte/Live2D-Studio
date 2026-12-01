@@ -12,7 +12,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-from live2d_studio.app import main  # noqa: E402
+from live2d_studio.studio.app import main  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from .manifest import (
+from ..core.atlas_manifest import (
     DEFAULT_DURATION_MS,
     PetManifest,
     parse_manifest,

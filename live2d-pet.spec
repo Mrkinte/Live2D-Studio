@@ -82,7 +82,6 @@ excludes = [
     "tkinter",
     "unittest",
     "pytest",
-    # numpy 保留：live2d.utils.lipsync 依赖它做 wav 口型同步
     "PIL",
     "scipy",
     "pandas",

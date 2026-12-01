@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core import (
+from live2d_studio.core.model3 import (
     Model3Error,
     motion_entries,
     read_model3,

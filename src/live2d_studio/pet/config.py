@@ -1,13 +1,11 @@
-"""Settings for the desktop pet, kept apart from the studio config."""
+"""桌宠进程的设置。"""
 
 from __future__ import annotations
 
-import os
-import sys
 from pathlib import Path
 from typing import Any
 
-from ..config import Config
+from ..config import Config, user_config_dir
 
 PET_DEFAULTS: dict[str, Any] = {
     "version": 1,
@@ -21,20 +19,14 @@ PET_DEFAULTS: dict[str, Any] = {
     },
     "bubble": {"enabled": True},
     "line": {"enabled": True, "min_seconds": 20, "max_seconds": 45},
-    "voice": {"enabled": True, "volume": 0.8, "lipsync": True},
+    "voice": {"enabled": True, "volume": 0.8},
     "cursor_tracking": True,
     "outfits": {},
 }
 
 
 def pet_config_path() -> Path:
-    if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "live2d-pet" / "config.json"
+    return user_config_dir("live2d-pet") / "config.json"
 
 
 class PetConfig(Config):

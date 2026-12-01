@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from live2d_studio.core import (
+from live2d_studio.core.manifest import (
     manifest_dict,
     manifest_path,
     plan_manifest,
     write_manifest,
 )
-from live2d_studio.core.params import read_expression_values
+from live2d_studio.studio.domain.params import read_expression_values
 
 
 def _write_model3(root: Path, motions: dict, expressions: list[dict]) -> Path:

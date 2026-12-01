@@ -19,14 +19,18 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
-def config_path() -> Path:
+def user_config_dir(app_name: str) -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     elif sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "live2d-studio" / "config.json"
+    return base / app_name
+
+
+def config_path() -> Path:
+    return user_config_dir("live2d-studio") / "config.json"
 
 
 def _overlay(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -41,11 +45,7 @@ def _overlay(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
 
 
 class Config:
-    """点号路径读写，未识别的键和缺失的键都不会丢
-
-    文件先与默认值合并再做读写，旧版本配置缺少新字段、或新版本配置被旧版本
-    程序读取时都能正常工作
-    """
+    """点号路径读写 JSON 配置；未知键保留，缺失键由默认值补齐。"""
 
     def __init__(
             self, path: Path | None = None, defaults: dict[str, Any] | None = None
