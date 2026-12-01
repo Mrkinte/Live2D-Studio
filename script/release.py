@@ -230,6 +230,12 @@ PYINSTALLER_TARGETS = (
     ("live2d-wallpaper.spec", "Live2DWallpaper", "壁纸"),
 )
 
+NUITKA_TARGETS = (
+    ("run_studio.py", "Live2D Studio", "Studio", "live2d-studio.ico"),
+    ("run_pet.py", "Live2D Pet", "桌宠", "live2d-studio.ico"),
+    ("run_wallpaper.py", "Live2D Wallpaper", "壁纸", "live2d-studio.ico"),
+)
+
 
 def build_local(version: str, target: str) -> None:
     env = os.environ | {"LIVE2D_STUDIO_VERSION": version}
@@ -254,37 +260,38 @@ def build_local(version: str, target: str) -> None:
     if target in ("nuitka", "both"):
         if importlib.util.find_spec("nuitka") is None:
             die("未安装 Nuitka，先执行 uv pip install nuitka")
-        output_name = "Live2D Studio.exe" if sys.platform == "win32" else "Live2D Studio"
-        cmd = [
-            sys.executable,
-            "-m",
-            "nuitka",
-            "--standalone",
-            "--enable-plugin=pyside6",
-            "--output-dir=dist/nuitka",
-            f"--output-filename={output_name}",
-            "--include-package-data=live2d",
-            "--include-data-files=src/live2d_studio/assets/live2d-studio.ico=live2d_studio/assets/live2d-studio.ico",
-            "--noinclude-qt-translations",
-            "--assume-yes-for-downloads",
-            "--remove-output",
-        ]
         excluded = ("numpy", "PIL", "scipy", "pandas", "tkinter", "unittest", "pytest")
-        for name in excluded:
-            cmd.append(f"--nofollow-import-to={name}")
-        if sys.platform == "win32":
-            cmd += [
-                "--windows-console-mode=disable",
-                "--windows-icon-from-ico=assets/live2d-studio.ico",
-                "--company-name=Mrkinte",
-                "--product-name=Live2D Studio",
-                f"--file-version={numeric_version(version)}",
-                f"--product-version={numeric_version(version)}",
+        for entry, name, label, icon in NUITKA_TARGETS:
+            output_name = f"{name}.exe" if sys.platform == "win32" else name
+            cmd = [
+                sys.executable,
+                "-m",
+                "nuitka",
+                "--standalone",
+                "--enable-plugin=pyside6",
+                "--output-dir=dist/nuitka",
+                f"--output-filename={output_name}",
+                "--include-package-data=live2d",
+                "--include-data-files=src/live2d_studio/assets/live2d-studio.ico=live2d_studio/assets/live2d-studio.ico",
+                "--noinclude-qt-translations",
+                "--assume-yes-for-downloads",
+                "--remove-output",
             ]
-        cmd.append("run_studio.py")
-        run(cmd, env=env)
-        outputs = sorted((DIST_DIR / "nuitka").glob("*.dist"))
-        report_size(outputs[0] if outputs else DIST_DIR / "nuitka", "Nuitka")
+            for module in excluded:
+                cmd.append(f"--nofollow-import-to={module}")
+            if sys.platform == "win32":
+                cmd += [
+                    "--windows-console-mode=disable",
+                    f"--windows-icon-from-ico=assets/{icon}",
+                    "--company-name=Mrkinte",
+                    f"--product-name={name}",
+                    f"--file-version={numeric_version(version)}",
+                    f"--product-version={numeric_version(version)}",
+                ]
+            cmd.append(entry)
+            run(cmd, env=env)
+            output = DIST_DIR / "nuitka" / f"{Path(entry).stem}.dist"
+            report_size(output, f"Nuitka {label}")
 
 
 def do_release(args: argparse.Namespace) -> int:
@@ -371,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("none", "pyinstaller", "nuitka", "both", "installer"),
         default="none",
         help=(
-            "开发版本地打包目标：none；pyinstaller（Studio + 桌宠 + 壁纸）；nuitka（仅 Studio）；"
+            "开发版本地打包目标：none；pyinstaller（Studio + 桌宠 + 壁纸）；nuitka（Studio + 桌宠 + 壁纸）；"
             "both；installer（PyInstaller + Inno 安装包，用于本地验证 installer.iss）"
         ),
     )
