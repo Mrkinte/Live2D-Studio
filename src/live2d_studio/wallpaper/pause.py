@@ -7,6 +7,7 @@ import sys
 from ctypes import wintypes
 
 DESKTOP_SWITCHDESKTOP = 0x0100
+QUNS_BUSY = 2
 QUNS_RUNNING_D3D_FULL_SCREEN = 3
 QUNS_PRESENTATION_MODE = 4
 
@@ -52,6 +53,7 @@ def is_fullscreen_app() -> bool:
     if result != 0:
         return False
     return state.value in (
+        QUNS_BUSY,
         QUNS_RUNNING_D3D_FULL_SCREEN,
         QUNS_PRESENTATION_MODE,
     )
