@@ -19,17 +19,11 @@ from qfluentwidgets import (
 )
 
 from ..core.update import REPO, ReleaseInfo, is_newer
+from ..runtime.markdown import MarkdownBrowser
 from ..runtime.update import UpdateChecker
 from .settings_pages import SettingsPage
 
 PROJECT_URL = f"https://github.com/{REPO}"
-
-
-def _release_notes(text: str, limit: int = 700) -> str:
-    notes = text.strip()
-    if len(notes) > limit:
-        notes = notes[:limit].rstrip() + "…"
-    return notes
 
 
 class UpdateAvailableDialog(MessageBoxBase):
@@ -47,11 +41,11 @@ class UpdateAvailableDialog(MessageBoxBase):
                 BodyLabel(f"发布时间：{release.published_at[:10]}", self)
             )
 
-        notes = _release_notes(release.notes)
-        if notes:
-            notes_label = BodyLabel(notes, self)
-            notes_label.setWordWrap(True)
-            self.viewLayout.addWidget(notes_label)
+        if release.notes.strip():
+            notes_view = MarkdownBrowser(self)
+            notes_view.set_markdown_text(release.notes)
+            notes_view.setFixedHeight(180)
+            self.viewLayout.addWidget(notes_view)
 
         self.yesButton.setText("打开下载页面")
         self.cancelButton.setText("关闭")
