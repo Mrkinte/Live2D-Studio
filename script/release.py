@@ -36,14 +36,21 @@ def die(message: str) -> None:
 
 def git(*args: str, check: bool = True) -> str:
     proc = subprocess.run(
-        ["git", *args], cwd=ROOT, text=True, capture_output=True
+        ["git", *args],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
     )
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
     if proc.returncode != 0:
         if check:
-            detail = proc.stderr.strip() or proc.stdout.strip()
-            die(f"git {' '.join(args)} 失败: {detail or proc.returncode}")
+            detail = stderr.strip() or stdout.strip() or f"退出码 {proc.returncode}"
+            die(f"git {' '.join(args)} 失败: {detail}")
         return ""
-    return proc.stdout.strip()
+    return stdout.strip()
 
 
 def run(cmd: list[str], env: dict[str, str] | None = None) -> None:
