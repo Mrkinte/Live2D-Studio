@@ -239,7 +239,7 @@ class WallpaperSettingsWindow(FluentWindow):
     def set_autostart(self, enabled: bool) -> None:
         try:
             autostart.set_enabled(bool(enabled))
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             self._error("开机自启", str(exc))
             self.system_page.sync_from_config()
 
@@ -256,6 +256,10 @@ class WallpaperSettingsWindow(FluentWindow):
 
     def close_to_tray(self) -> None:
         self.hide()
+
+    def allow_close(self) -> None:
+        """退出程序时允许窗口真正关闭，而不是隐藏到托盘。"""
+        self._allow_close = True
 
     def apply_settings(self) -> None:
         for monitor in self._monitors:

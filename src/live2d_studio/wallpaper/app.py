@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication
 
 from .. import ICON_PATH
 from ..runtime.audio import MotionAudio
+from . import autostart
 from .config import WallpaperConfig, primary_device, update_monitor
 from .controller import WallpaperController
 from .log import setup_logging
@@ -56,6 +57,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--smoke",
         action="store_true",
         help="启动设置窗口、截图后退出，用于自动化冒烟测试",
+    )
+    parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="由开机自启触发：仅驻留系统托盘，不显示设置窗口",
     )
     parser.add_argument(
         "--screenshot",
@@ -155,17 +161,23 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(icon)
 
     if not args.smoke:
-        payload = {"command": "show-settings"}
+        payload = {"command": "ping"}
         if args.model:
             payload = {
                 "command": "apply-model",
                 "model": str(Path(args.model).expanduser().resolve()),
             }
+        elif not args.autostart:
+            payload = {"command": "show-settings"}
         if _connect_running(payload):
             live2d.dispose()
             return 0
 
     config = WallpaperConfig()
+    try:
+        autostart.ensure_current()
+    except (OSError, RuntimeError) as exc:
+        logger.warning("校正开机自启项失败：%s", exc)
     apply_theme(str(config.get("appearance.theme", DEFAULT_THEME)))
     if args.model:
         _set_primary_model(config, str(Path(args.model).expanduser().resolve()))
@@ -186,9 +198,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     controller.start()
-    settings.show()
-    settings.raise_()
     tray.show()
+    if args.smoke or not args.autostart:
+        settings.show()
+        settings.raise_()
 
     if args.smoke:
         def finish() -> None:
