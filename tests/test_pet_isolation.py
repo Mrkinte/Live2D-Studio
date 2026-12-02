@@ -5,11 +5,11 @@ from __future__ import annotations
 import subprocess
 import sys
 
+# 托盘菜单使用 qfluentwidgets，这里只隔离编辑器。
 BANNED_MODULES = (
     "live2d_studio.studio",
     "live2d_studio.studio.ui",
     "live2d_studio.studio.domain",
-    "qfluentwidgets",
 )
 
 _CHECK = """

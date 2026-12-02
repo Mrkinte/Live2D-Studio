@@ -72,6 +72,7 @@ class WallpaperSettingsWindow(FluentWindow):
         self.resize(980, 760)
         self.setMinimumSize(860, 640)
         self.setMicaEffectEnabled(False)
+        self.navigationInterface.setExpandWidth(160)
         self.setCustomBackgroundColor(*WINDOW_BACKGROUND)
 
         self._build_pages()

@@ -6,17 +6,51 @@ import shutil
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QSignalBlocker, Qt
+from PySide6.QtCore import QProcess, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QMenu,
     QMessageBox,
     QSystemTrayIcon,
 )
+from qfluentwidgets import (
+    CheckableMenu,
+    CheckableSystemTrayMenu,
+    MenuIndicatorType,
+    RoundMenu,
+)
 
 from . import autostart
+
+
+def _set_item_visible(owner: RoundMenu, item, visible: bool) -> None:
+    # RoundMenu 不响应 setVisible，用零高行隐藏
+    if item is None:
+        return
+    hint_key = Qt.ItemDataRole.UserRole + 1
+    if visible:
+        item.setHidden(False)
+        hint = item.data(hint_key)
+        if hint is not None:
+            item.setSizeHint(hint)
+    else:
+        if item.data(hint_key) is None:
+            item.setData(hint_key, item.sizeHint())
+        item.setHidden(True)
+        item.setSizeHint(QSize(0, 0))
+    owner.view.adjustSize()
+    owner.adjustSize()
+
+
+def _set_action_visible(menu: RoundMenu, action: QAction, visible: bool) -> None:
+    _set_item_visible(menu, action.property("item"), visible)
+
+
+def _set_submenu_visible(menu: RoundMenu, visible: bool) -> None:
+    if menu.parentMenu is None:
+        return
+    _set_item_visible(menu.parentMenu, menu.menuItem, visible)
 
 
 def studio_command(model_path: str | Path) -> tuple[str, list[str]] | None:
@@ -69,16 +103,20 @@ class PetTray(QSystemTrayIcon):
         self._scheduler = scheduler
         self._tracker = tracker
         self._config = config
-        self._motion_submenus: list[QMenu] = []
-        self._wardrobe_submenus: list[QMenu] = []
+        self._motion_submenus: list[RoundMenu] = []
+        self._wardrobe_submenus: list[RoundMenu] = []
 
-        menu = QMenu()
+        menu = CheckableSystemTrayMenu()
         self._toggle_action = QAction("隐藏桌宠", menu)
         self._toggle_action.triggered.connect(window.toggle_visible)
 
-        self._wardrobe_menu = QMenu("换装", menu)
-        self._expression_menu = QMenu("表情", menu)
-        self._motion_menu = QMenu("动作", menu)
+        self._wardrobe_menu = CheckableMenu(
+            "换装", menu, MenuIndicatorType.RADIO
+        )
+        self._expression_menu = CheckableMenu(
+            "表情", menu, MenuIndicatorType.RADIO
+        )
+        self._motion_menu = RoundMenu("动作", menu)
 
         self._line_action = QAction("自动播放", menu)
         self._line_action.setCheckable(True)
@@ -103,10 +141,9 @@ class PetTray(QSystemTrayIcon):
         self._autostart_action = QAction("开机自启", menu)
         self._autostart_action.setCheckable(True)
         self._autostart_action.setChecked(autostart.is_enabled())
-        self._autostart_action.setVisible(autostart.SUPPORTED)
         self._autostart_action.toggled.connect(self._on_autostart_toggled)
 
-        self._window_menu = QMenu("窗口", menu)
+        self._window_menu = CheckableMenu("窗口", menu)
         self._resize_action = QAction("编辑尺寸", self._window_menu)
         self._resize_action.setCheckable(True)
         self._resize_action.toggled.connect(window.set_resize_mode)
@@ -145,6 +182,7 @@ class PetTray(QSystemTrayIcon):
         menu.addAction(self._voice_action)
         menu.addAction(self._cursor_action)
         menu.addAction(self._autostart_action)
+        _set_action_visible(menu, self._autostart_action, autostart.SUPPORTED)
         menu.addSeparator()
         menu.addMenu(self._window_menu)
         menu.addSeparator()
@@ -194,7 +232,10 @@ class PetTray(QSystemTrayIcon):
         self._wardrobe_submenus.clear()
 
         for group in self._window.wardrobe_groups:
-            submenu = menu.addMenu(group.name)
+            submenu = CheckableMenu(
+                group.name, menu, MenuIndicatorType.RADIO
+            )
+            menu.addMenu(submenu)
             self._wardrobe_submenus.append(submenu)
             action_group = QActionGroup(submenu)
             action_group.setExclusive(True)
@@ -211,7 +252,7 @@ class PetTray(QSystemTrayIcon):
                 action_group.addAction(action)
                 submenu.addAction(action)
 
-        menu.menuAction().setVisible(bool(self._window.wardrobe_groups))
+        _set_submenu_visible(menu, bool(self._window.wardrobe_groups))
 
     def _rebuild_expressions(self) -> None:
         menu = self._expression_menu
@@ -230,7 +271,7 @@ class PetTray(QSystemTrayIcon):
             action_group.addAction(action)
             menu.addAction(action)
 
-        menu.menuAction().setVisible(bool(self._window.expressions))
+        _set_submenu_visible(menu, bool(self._window.expressions))
 
     def _rebuild_motions(self) -> None:
         menu = self._motion_menu
@@ -240,7 +281,8 @@ class PetTray(QSystemTrayIcon):
         self._motion_submenus.clear()
 
         for section in self._window.motion_sections:
-            submenu = menu.addMenu(section.name or "动作")
+            submenu = RoundMenu(section.name or "动作", menu)
+            menu.addMenu(submenu)
             self._motion_submenus.append(submenu)
             for item in section.items:
                 action = QAction(item.name, submenu)
@@ -251,7 +293,7 @@ class PetTray(QSystemTrayIcon):
                 )
                 submenu.addAction(action)
 
-        menu.menuAction().setVisible(bool(self._window.motion_sections))
+        _set_submenu_visible(menu, bool(self._window.motion_sections))
 
     def _on_bubble_toggled(self, enabled: bool) -> None:
         self._config.set("bubble.enabled", bool(enabled))
