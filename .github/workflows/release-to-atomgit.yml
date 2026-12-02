@@ -1,0 +1,544 @@
+# 将 GitHub Release（描述 + 附件）同步到 AtomGit 仓库。
+#
+# 触发方式：
+#   1. workflow_call：由 release.yml 在 GitHub Release 建好后用 needs 调用（自动同步）；
+#   2. workflow_dispatch：手动补同步，可指定 tag。
+#
+# 同步流程：
+#   解析参数 →（可选）把 GitHub 仓库的分支/tag 推到 AtomGit → 读取并下载 GitHub Release 附件
+#   → 创建/更新 AtomGit Release 描述 → 去重后上传附件 → 汇总
+#
+# 所需 Secrets：
+#   ATOMGIT_TOKEN        AtomGit 访问令牌（需仓库代码写权限 + Release 写权限）
+#   ATOMGIT_REPOSITORY   可选，owner/repo 或 owner%2Frepo/repo（三段命名空间用 %2F）；默认同 GitHub 仓库名
+#
+# 说明：所有 http(s) 请求都会打印 URL 与状态码，token 统一以 *** 代替，不会出现在日志中。
+
+name: Sync release to AtomGit
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: '要同步的 Release tag（如 v1.0.0）'
+        required: true
+        type: string
+      push_repo:
+        description: '同步 Release 前先把 GitHub 仓库的分支与 tag 推送到 AtomGit'
+        required: false
+        type: boolean
+        default: true
+      fail_on_push_failure:
+        description: '仓库推送失败时是否中止后续 Release 同步'
+        required: false
+        type: boolean
+        default: false
+      force_push:
+        description: '推送仓库时强制覆盖 AtomGit 分支（AtomGit 侧有独立提交时请勿开启）'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      ATOMGIT_TOKEN:
+        required: false
+      ATOMGIT_REPOSITORY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要同步的 Release tag（如 v1.0.0）'
+        required: true
+        type: string
+      push_repo:
+        description: '同步 Release 前先把 GitHub 仓库的分支与 tag 推送到 AtomGit'
+        required: false
+        type: boolean
+        default: true
+      fail_on_push_failure:
+        description: '仓库推送失败时是否中止后续 Release 同步'
+        required: false
+        type: boolean
+        default: false
+      force_push:
+        description: '推送仓库时强制覆盖 AtomGit 分支（AtomGit 侧有独立提交时请勿开启）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atomgit-sync-${{ github.repository }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  ATOMGIT_API_BASE: https://api.atomgit.com/api/v5
+  ATOMGIT_GIT_BASE: https://atomgit.com
+  DEFAULT_ATOMGIT_REPO: ${{ github.repository }}
+
+jobs:
+  sync-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 解析参数与预检
+        id: vars
+        env:
+          ATOMGIT_REPOSITORY: ${{ secrets.ATOMGIT_REPOSITORY }}
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PUSH_REPO: ${{ inputs.push_repo }}
+          FAIL_ON_PUSH_ERROR: ${{ inputs.fail_on_push_failure }}
+          FORCE_PUSH: ${{ inputs.force_push }}
+        run: |
+          set -euo pipefail
+          log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+          log "开始解析同步参数"
+          tag="$INPUT_TAG"
+          if [[ -z "$tag" ]]; then
+            echo "::error::未指定要同步的 tag"
+            exit 1
+          fi
+          if [[ -z "${ATOMGIT_TOKEN:-}" ]]; then
+            echo "::error::缺少 ATOMGIT_TOKEN Secret（需要 AtomGit 仓库代码写权限与 Release 写权限）"
+            exit 1
+          fi
+
+          repo_path="${ATOMGIT_REPOSITORY:-$DEFAULT_ATOMGIT_REPO}"
+          if [[ "$repo_path" != */* ]]; then
+            echo "::error::ATOMGIT_REPOSITORY 必须为 owner/repo 格式，当前为: $repo_path"
+            exit 1
+          fi
+          owner="${repo_path%/*}"
+          repo_name="${repo_path##*/}"
+          # owner 已含 %2F 说明调用方已编码，直接使用；否则编码一次以支持三段命名空间（a/b/repo）。
+          if [[ "$owner" == *%2F* || "$owner" == *%2f* ]]; then
+            owner_url="$owner"
+          else
+            owner_url=$(jq -rn --arg v "$owner" '$v | @uri')
+          fi
+          repo_url=$(jq -rn --arg v "$repo_name" '$v | @uri')
+          git_path="${repo_path//%2F//}"
+          git_path="${git_path//%2f//}"
+
+          {
+            echo "tag=$tag"
+            echo "owner=$owner_url"
+            echo "repo=$repo_url"
+            echo "git_path=$git_path"
+            echo "display=$git_path"
+          } >> "$GITHUB_OUTPUT"
+
+          log "GitHub 仓库: ${GITHUB_REPOSITORY}"
+          log "AtomGit 仓库: ${git_path}（API owner=${owner_url}, repo=${repo_url}）"
+          log "同步 tag: ${tag}"
+          log "推送仓库: ${PUSH_REPO}（失败中止: ${FAIL_ON_PUSH_ERROR}, 强制覆盖: ${FORCE_PUSH}）"
+
+      - name: 检出仓库（仅推送时需要）
+        if: ${{ inputs.push_repo }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 推送仓库到 AtomGit
+        id: push
+        if: ${{ inputs.push_repo }}
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_GIT_BASE: ${{ env.ATOMGIT_GIT_BASE }}
+          GIT_PATH: ${{ steps.vars.outputs.git_path }}
+          FAIL_ON_PUSH_ERROR: ${{ inputs.fail_on_push_failure }}
+          FORCE_PUSH: ${{ inputs.force_push }}
+        run: |
+          set -euo pipefail
+          log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+          remote_url="${ATOMGIT_GIT_BASE}/${GIT_PATH}.git"
+          log "推送目标: ${remote_url}"
+
+          # token 通过 credential helper 传入，不出现在 git 命令行与日志里。
+          helper='!f() { echo "username=oauth2"; echo "password=$ATOMGIT_TOKEN"; }; f'
+          export GIT_TERMINAL_PROMPT=0
+
+          tag_args=('refs/tags/*:refs/tags/*')
+          if [[ "$FORCE_PUSH" == "true" ]]; then
+            tag_args=('+refs/tags/*:refs/tags/*')
+            log "已启用强制覆盖（tag）"
+          fi
+
+          tag_ok=false
+          for attempt in 1 2 3; do
+            log "推送 tag（第 ${attempt}/3 次）..."
+            start=$(date +%s)
+            if git -c credential.helper="$helper" push "$remote_url" "${tag_args[@]}"; then
+              tag_ok=true
+              log "tag 推送成功（$(( $(date +%s) - start ))s）"
+              break
+            fi
+            log "tag 推送失败，$((attempt * 3))s 后重试"
+            sleep $((attempt * 3))
+          done
+
+          branch_ok=skipped
+          if [[ "$tag_ok" == "true" ]]; then
+            if [[ -n "$(git for-each-ref refs/remotes/origin)" ]]; then
+              branch_args=('refs/remotes/origin/*:refs/heads/*')
+              if [[ "$FORCE_PUSH" == "true" ]]; then
+                branch_args=('+refs/remotes/origin/*:refs/heads/*')
+                log "已启用强制覆盖（分支）"
+              fi
+              branch_ok=false
+              for attempt in 1 2 3; do
+                log "推送分支（第 ${attempt}/3 次）..."
+                start=$(date +%s)
+                if git -c credential.helper="$helper" push "$remote_url" "${branch_args[@]}"; then
+                  branch_ok=true
+                  log "分支推送成功（$(( $(date +%s) - start ))s）"
+                  break
+                fi
+                log "分支推送失败，$((attempt * 3))s 后重试"
+                sleep $((attempt * 3))
+              done
+              if [[ "$branch_ok" != "true" ]]; then
+                echo "::warning::分支推送失败（AtomGit 侧可能已分叉或缺少权限），但 tag 已推送，继续同步 Release"
+              fi
+            else
+              log "本地没有远程分支引用，跳过分支推送"
+            fi
+          fi
+
+          if [[ "$tag_ok" == "true" ]]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::仓库推送失败的常见原因：AtomGit 仓库不存在、token 无写权限、git 认证方式不匹配、分支已分叉"
+            if [[ "$FAIL_ON_PUSH_ERROR" == "true" ]]; then
+              echo "::error::fail_on_push_failure=true，仓库同步失败，已中止 Release 同步"
+              exit 1
+            fi
+            log "按配置继续同步 Release（若 AtomGit 上不存在该 tag，创建 Release 可能失败）"
+          fi
+
+      - name: 读取 GitHub Release 并下载附件
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+          log "读取 GitHub Release: ${GITHUB_REPOSITORY} @ ${TAG}"
+          start=$(date +%s)
+          gh release view "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json name,tagName,body,isPrerelease,assets \
+            --jq '{name: (.name // .tagName), tagName: .tagName, body: (.body // ""), isPrerelease: (.isPrerelease // false), assets: [.assets[] | {name: .name, size: (.size // 0)}]}' \
+            > release.json
+          log "读取完成（$(( $(date +%s) - start ))s）"
+
+          name=$(jq -r '.name' release.json)
+          count=$(jq '.assets | length' release.json)
+          log "Release 名称: ${name}"
+          log "是否预发布: $(jq -r '.isPrerelease' release.json)"
+          log "附件数量: ${count}"
+          jq -r '.assets[] | "  - \(.name) (\(.size) bytes)"' release.json || true
+
+          rm -rf dist
+          mkdir -p dist
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$count" -eq 0 ]]; then
+            log "GitHub Release 没有附件，跳过下载与上传"
+            exit 0
+          fi
+
+          start=$(date +%s)
+          downloaded=false
+          for attempt in 1 2 3; do
+            log "下载附件（第 ${attempt}/3 次）..."
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --clobber; then
+              downloaded=true
+              break
+            fi
+            log "下载失败，$((attempt * 3))s 后重试"
+            sleep $((attempt * 3))
+          done
+          if [[ "$downloaded" != "true" ]]; then
+            echo "::error::下载 GitHub Release 附件失败"
+            exit 1
+          fi
+          log "下载完成（$(( $(date +%s) - start ))s）"
+
+          shopt -s nullglob
+          total_bytes=0
+          for f in dist/*; do
+            size=$(stat -c%s "$f")
+            total_bytes=$((total_bytes + size))
+            log "  已下载: $(basename "$f")（$(numfmt --to=iec --suffix=B "$size" 2>/dev/null || echo "$size B")）"
+          done
+          log "附件总大小: $(numfmt --to=iec --suffix=B "$total_bytes" 2>/dev/null || echo "$total_bytes B")"
+
+      - name: 创建或更新 AtomGit Release
+        id: release
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_OWNER: ${{ steps.vars.outputs.owner }}
+          ATOMGIT_REPO: ${{ steps.vars.outputs.repo }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+          now_ms() { date +%s%3N; }
+
+          if [[ -z "${ATOMGIT_TOKEN:-}" ]]; then
+            echo "::error::缺少 ATOMGIT_TOKEN Secret，无法同步 Release"
+            exit 1
+          fi
+
+          encoded_token=$(jq -rn --arg v "$ATOMGIT_TOKEN" '$v | @uri')
+          encoded_tag=$(jq -rn --arg v "$TAG" '$v | @uri')
+          base="${ATOMGIT_API_BASE}/repos/${ATOMGIT_OWNER}/${ATOMGIT_REPO}/releases"
+          release_url="${base}/${encoded_tag}"
+          query="access_token=${encoded_token}"
+          safe_url="${release_url}?access_token=***"
+
+          name=$(jq -r '.name // ""' release.json)
+          if [[ -z "$name" || "$name" == "null" ]]; then
+            name="$TAG"
+          fi
+          body=$(jq -r '.body // ""' release.json)
+          is_pre=$(jq -r '.isPrerelease // false' release.json)
+          status=latest
+          if [[ "$is_pre" == "true" ]]; then
+            status=pre
+          fi
+
+          log "目标仓库: ${ATOMGIT_OWNER}/${ATOMGIT_REPO}"
+          log "Release: name=${name}, tag=${TAG}, status=${status}, 描述长度=${#body}"
+
+          start=$(now_ms)
+          code=$(curl -sS -o existing.json -w '%{http_code}' --max-time 60 \
+            --retry 3 --retry-delay 2 --retry-connrefused \
+            "${release_url}?${query}" 2>/dev/null) || code=000
+          log "GET ${safe_url} -> HTTP ${code}（$(( $(now_ms) - start ))ms）"
+
+          if [[ "$code" == "200" ]]; then
+            log "Release 已存在，将更新名称/描述/状态"
+            jq -r '(.assets // [])[] | (.name // .file_name // .filename // empty)' existing.json 2>/dev/null | sort -u > existing-assets.txt || true
+            log "AtomGit 现有附件: $(wc -l < existing-assets.txt) 个"
+
+            payload=$(jq -n --arg name "$name" --arg tag "$TAG" --arg body "$body" --arg status "$status" \
+              '{name: $name, tag_name: $tag, body: $body, release_status: $status}')
+            start=$(now_ms)
+            code=$(curl -sS -o response.json -w '%{http_code}' -X PATCH \
+              -H 'Content-Type: application/json' -H 'Accept: application/json' \
+              --max-time 120 --retry 3 --retry-delay 2 --retry-connrefused \
+              --data "$payload" "${release_url}?${query}" 2>/dev/null) || code=000
+            log "PATCH ${safe_url} -> HTTP ${code}（$(( $(now_ms) - start ))ms）"
+            if [[ "$code" != 2* ]]; then
+              log "响应: $(head -c 2000 response.json 2>/dev/null || true)"
+              echo "::error::更新 AtomGit Release 失败（HTTP ${code}）"
+              exit 1
+            fi
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$code" == "404" ]]; then
+            log "Release 不存在，开始创建"
+            : > existing-assets.txt
+            payload=$(jq -n --arg name "$name" --arg tag "$TAG" --arg body "$body" --arg status "$status" \
+              '{name: $name, tag_name: $tag, body: $body, release_status: $status}')
+            created=false
+            for attempt in 1 2 3; do
+              start=$(now_ms)
+              code=$(curl -sS -o response.json -w '%{http_code}' -X POST \
+                -H 'Content-Type: application/json' -H 'Accept: application/json' \
+                --max-time 120 --data "$payload" "${base}?${query}" 2>/dev/null) || code=000
+              log "POST ${base}?access_token=*** -> HTTP ${code}（$(( $(now_ms) - start ))ms，第 ${attempt}/3 次）"
+              if [[ "$code" == 2* ]]; then
+                created=true
+                break
+              fi
+              if [[ "$code" == "429" || "$code" == 5* || "$code" == "000" ]]; then
+                log "创建返回 ${code}，先确认 Release 是否已实际创建..."
+                check=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 "${release_url}?${query}" 2>/dev/null) || check=000
+                log "确认结果: GET ${safe_url} -> HTTP ${check}"
+                if [[ "$check" == "200" ]]; then
+                  created=true
+                  break
+                fi
+                sleep $((attempt * 3))
+                continue
+              fi
+              break
+            done
+            if [[ "$created" != "true" ]]; then
+              log "响应: $(head -c 2000 response.json 2>/dev/null || true)"
+              echo "::error::创建 AtomGit Release 失败（HTTP ${code}）"
+              exit 1
+            fi
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          else
+            log "响应: $(head -c 2000 existing.json 2>/dev/null || true)"
+            echo "::error::查询 AtomGit Release 失败（HTTP ${code}），请检查令牌权限与仓库名"
+            exit 1
+          fi
+
+          log "Release 描述同步完成"
+
+      - name: 上传附件到 AtomGit
+        id: upload
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_OWNER: ${{ steps.vars.outputs.owner }}
+          ATOMGIT_REPO: ${{ steps.vars.outputs.repo }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+          now_ms() { date +%s%3N; }
+          human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 B"; }
+
+          encoded_token=$(jq -rn --arg v "$ATOMGIT_TOKEN" '$v | @uri')
+          encoded_tag=$(jq -rn --arg v "$TAG" '$v | @uri')
+          base="${ATOMGIT_API_BASE}/repos/${ATOMGIT_OWNER}/${ATOMGIT_REPO}/releases"
+          upload_base="${base}/${encoded_tag}/upload_url"
+
+          if [[ ! -f existing-assets.txt ]]; then
+            : > existing-assets.txt
+          fi
+
+          shopt -s nullglob
+          files=(dist/*)
+          total=${#files[@]}
+          log "待处理附件: ${total} 个"
+          if [[ "$total" -eq 0 ]]; then
+            log "没有可上传的附件，跳过"
+            {
+              echo "uploaded=0"
+              echo "skipped=0"
+              echo "failed=0"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          uploaded=0
+          skipped=0
+          failed=0
+          idx=0
+          for file in "${files[@]}"; do
+            idx=$((idx + 1))
+            fname=$(basename "$file")
+            size=$(stat -c%s "$file")
+            log "[${idx}/${total}] ${fname}（$(human "$size")）"
+
+            if grep -Fxq -- "$fname" existing-assets.txt; then
+              log "  已存在于 AtomGit，跳过（避免重复附件）"
+              skipped=$((skipped + 1))
+              continue
+            fi
+
+            encoded_name=$(jq -rn --arg v "$fname" '$v | @uri')
+            ok=false
+            for attempt in 1 2 3; do
+              log "  获取上传地址（第 ${attempt}/3 次）..."
+              start=$(now_ms)
+              code=$(curl -sS -o upload.json -w '%{http_code}' --max-time 60 \
+                --retry 2 --retry-delay 2 \
+                "${upload_base}?access_token=${encoded_token}&file_name=${encoded_name}" 2>/dev/null) || code=000
+              log "  GET ${upload_base}?access_token=***&file_name=${encoded_name} -> HTTP ${code}（$(( $(now_ms) - start ))ms）"
+              if [[ "$code" != 2* ]]; then
+                log "  响应: $(head -c 1000 upload.json 2>/dev/null || true)"
+                sleep $((attempt * 3))
+                continue
+              fi
+
+              upload_url=$(jq -r '.url // .upload_url // .href // empty' upload.json 2>/dev/null || true)
+              if [[ -z "$upload_url" ]]; then
+                log "  响应中没有上传地址: $(head -c 1000 upload.json 2>/dev/null || true)"
+                sleep $((attempt * 3))
+                continue
+              fi
+
+              header_args=()
+              header_names=()
+              while IFS= read -r h; do
+                if [[ -z "$h" ]]; then
+                  continue
+                fi
+                header_args+=(--header "$h")
+                header_names+=("${h%%:*}")
+              done < <(jq -r '(.headers // {}) | to_entries[] | "\(.key): \(.value)"' upload.json 2>/dev/null || true)
+              log "  上传头: ${header_names[*]:-（无）}"
+
+              start=$(now_ms)
+              put_code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT \
+                --max-time 600 --upload-file "$file" \
+                "${header_args[@]}" "$upload_url" 2>/dev/null) || put_code=000
+              log "  PUT 上传 -> HTTP ${put_code}（$(( $(now_ms) - start ))ms）"
+              if [[ "$put_code" == 2* ]]; then
+                ok=true
+                break
+              fi
+              log "  上传失败（HTTP ${put_code}），重试"
+              sleep $((attempt * 3))
+            done
+
+            if [[ "$ok" == "true" ]]; then
+              uploaded=$((uploaded + 1))
+              log "  上传成功"
+            else
+              failed=$((failed + 1))
+              echo "::error::附件上传失败: ${fname}"
+            fi
+          done
+
+          log "上传汇总: 成功=${uploaded}, 跳过=${skipped}, 失败=${failed}"
+          {
+            echo "uploaded=${uploaded}"
+            echo "skipped=${skipped}"
+            echo "failed=${failed}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ "$failed" -gt 0 ]]; then
+            echo "::error::${failed} 个附件上传失败"
+            exit 1
+          fi
+
+      - name: 同步结果汇总
+        if: always()
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          DISPLAY_REPO: ${{ steps.vars.outputs.display }}
+          PUSH_STATUS: ${{ steps.push.outputs.ok }}
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
+          SKIPPED: ${{ steps.upload.outputs.skipped }}
+          FAILED: ${{ steps.upload.outputs.failed }}
+          DOWNLOAD_COUNT: ${{ steps.download.outputs.count }}
+        run: |
+          set -euo pipefail
+          case "${PUSH_STATUS:-}" in
+            true) push_text="成功" ;;
+            false) push_text="失败（已按配置继续）" ;;
+            *) push_text="未执行" ;;
+          esac
+
+          echo "===== AtomGit 同步汇总 ====="
+          echo "GitHub: ${GITHUB_REPOSITORY}@${TAG}"
+          echo "AtomGit: ${DISPLAY_REPO}@${TAG}"
+          echo "仓库推送: ${push_text}"
+          echo "Release 附件: 下载 ${DOWNLOAD_COUNT:-0} 个"
+          echo "附件上传: 成功 ${UPLOADED:-0} / 跳过 ${SKIPPED:-0} / 失败 ${FAILED:-0}"
+
+          {
+            echo "## AtomGit 同步汇总"
+            echo ""
+            echo "| 项目 | 结果 |"
+            echo "| --- | --- |"
+            echo "| GitHub | \`${GITHUB_REPOSITORY}@${TAG}\` |"
+            echo "| AtomGit | \`${DISPLAY_REPO}@${TAG}\` |"
+            echo "| 仓库推送 | ${push_text} |"
+            echo "| Release 附件 | 下载 ${DOWNLOAD_COUNT:-0} 个 |"
+            echo "| 附件上传 | 成功 ${UPLOADED:-0} / 跳过 ${SKIPPED:-0} / 失败 ${FAILED:-0} |"
+          } >> "$GITHUB_STEP_SUMMARY"

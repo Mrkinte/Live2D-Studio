@@ -1,4 +1,4 @@
-name: release
+name: Release
 
 on:
   push:
@@ -232,3 +232,15 @@ jobs:
             --title "v${{ needs.meta.outputs.version }}" \
             --notes-file notes.md \
             --repo "$GITHUB_REPOSITORY"
+
+  # GitHub Release 由 GITHUB_TOKEN 创建，不会触发 release 事件，
+  # 因此在同一工作流内用 needs 显式调用 AtomGit 同步，保证稳定触发。
+  sync-atomgit:
+    needs: [meta, release]
+    if: needs.meta.outputs.release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-to-atomgit.yml
+    with:
+      tag: v${{ needs.meta.outputs.version }}
+    secrets: inherit
