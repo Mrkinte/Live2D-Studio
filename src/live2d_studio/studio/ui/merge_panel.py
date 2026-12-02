@@ -23,7 +23,7 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
-from .theme import CONTROL_HEIGHT, StudioTableWidget, ThemedSpinBox
+from .theme import CONTROL_HEIGHT, FixedSpinBox, StudioTableWidget
 from ...core.model3 import MotionEntry
 from ..domain.motion3 import Motion3, Motion3Error, dumps_motion3, sample_motions
 
@@ -83,7 +83,7 @@ class MergePanel(QWidget):
 
         controls.addSpacing(12)
         controls.addWidget(CaptionLabel("采样", self))
-        self.fps_spin = ThemedSpinBox(self)
+        self.fps_spin = FixedSpinBox(self)
         self.fps_spin.setFixedHeight(CONTROL_HEIGHT)
         self.fps_spin.setRange(10, 60)
         self.fps_spin.setValue(60)

@@ -36,8 +36,8 @@ from .monitor import Monitor
 from .theme import (
     DEFAULT_THEME,
     THEME_OPTIONS,
-    ThemedDoubleSpinBox,
-    ThemedSpinBox,
+    FixedDoubleSpinBox,
+    FixedSpinBox,
     wallpaper_palette,
 )
 
@@ -71,9 +71,9 @@ def _double_card(
     maximum: float,
     step: float,
     parent,
-) -> tuple[SettingCard, ThemedDoubleSpinBox]:
+) -> tuple[SettingCard, FixedDoubleSpinBox]:
     card = SettingCard(icon, title, content, parent)
-    spin = ThemedDoubleSpinBox(card)
+    spin = FixedDoubleSpinBox(card)
     spin.setRange(minimum, maximum)
     spin.setSingleStep(step)
     spin.setDecimals(2)
@@ -90,9 +90,9 @@ def _int_card(
     minimum: int,
     maximum: int,
     parent,
-) -> tuple[SettingCard, ThemedSpinBox]:
+) -> tuple[SettingCard, FixedSpinBox]:
     card = SettingCard(icon, title, content, parent)
-    spin = ThemedSpinBox(card)
+    spin = FixedSpinBox(card)
     spin.setRange(minimum, maximum)
     spin.setMinimumWidth(140)
     spin.setFixedHeight(CONTROL_HEIGHT)

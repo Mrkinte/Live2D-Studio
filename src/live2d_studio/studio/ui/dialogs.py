@@ -15,7 +15,7 @@ from qfluentwidgets import (
     SubtitleLabel,
 )
 
-from .theme import CONTROL_HEIGHT, ThemedSpinBox, install_fluent_tooltip
+from .theme import CONTROL_HEIGHT, FixedSpinBox, install_fluent_tooltip
 from ...core.update import ReleaseInfo
 from ...runtime.markdown import MarkdownBrowser
 
@@ -312,8 +312,8 @@ class CanvasSizeDialog(MessageBoxBase):
         self.cancelButton.setText("取消")
         self.widget.setFixedWidth(460)
 
-    def _build_spin(self, value: float) -> ThemedSpinBox:
-        spin = ThemedSpinBox(self)
+    def _build_spin(self, value: float) -> FixedSpinBox:
+        spin = FixedSpinBox(self)
         spin.setFixedHeight(CONTROL_HEIGHT)
         spin.setRange(320, 1_000_000)
         spin.setValue(max(320, int(value)))

@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QEvent, QRect
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QSpinBox
-from qfluentwidgets import Theme, isDarkTheme, qconfig, setTheme
+from PySide6.QtWidgets import QApplication
+from qfluentwidgets import (
+    DoubleSpinBox,
+    SpinBox,
+    Theme,
+    isDarkTheme,
+    qconfig,
+    setTheme,
+)
 
 THEMES = {
     "light": Theme.LIGHT,
@@ -103,29 +111,47 @@ def apply_scheme(is_dark: bool) -> None:
     sync_app_palette()
 
 
-class ThemedSpinBox(QSpinBox):
-    """跟随 Fluent 主题刷新调色板的 QSpinBox。"""
+class _SpinEditGeometryFix:
+    """qfluentwidgets 1.11.3 + Qt 6.12: the line edit collapses to 1px.
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._sync_palette()
-        qconfig.themeChangedFinished.connect(self._sync_palette)
+    ``SpinBoxBase`` disables the native buttons and applies a stylesheet with
+    ``padding: 0px 80px 0 10px``. Qt 6.12 then reports a degenerate
+    ``SC_SpinBoxEditField``, so the internal ``QLineEdit`` is laid out at 1px.
+    Restore its geometry after layout, resize and style changes.
+    """
 
-    def _sync_palette(self) -> None:
-        palette = build_palette()
-        self.setPalette(palette)
-        self.lineEdit().setPalette(palette)
+    def _sync_edit_geometry(self) -> None:
+        edit = self.lineEdit()
+        if edit is None:
+            return
+        left = 10
+        right = 10
+        if self.property("symbolVisible") is not False:
+            up = getattr(self, "upButton", None)
+            if up is not None:
+                x = up.x() if up.x() > 0 else self.width() - 80
+                right = max(4, self.width() - x)
+        width = max(1, self.width() - left - right)
+        height = max(1, self.height() - 2)
+        edit.setGeometry(QRect(left, 1, width, height))
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._sync_edit_geometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_edit_geometry()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            self._sync_edit_geometry()
 
 
-class ThemedDoubleSpinBox(QDoubleSpinBox):
-    """跟随 Fluent 主题刷新调色板的 QDoubleSpinBox。"""
+class FixedSpinBox(_SpinEditGeometryFix, SpinBox):
+    """Fluent spin box with the line edit width workaround."""
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._sync_palette()
-        qconfig.themeChangedFinished.connect(self._sync_palette)
 
-    def _sync_palette(self) -> None:
-        palette = build_palette()
-        self.setPalette(palette)
-        self.lineEdit().setPalette(palette)
+class FixedDoubleSpinBox(_SpinEditGeometryFix, DoubleSpinBox):
+    """Fluent double spin box with the same workaround."""

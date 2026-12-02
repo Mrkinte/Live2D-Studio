@@ -36,7 +36,7 @@ from qfluentwidgets.components.widgets.tool_tip import (
 from ...ui_theme import (
     COLORS,
     DEFAULT_THEME,
-    ThemedSpinBox,
+    FixedSpinBox,
     apply_theme,
     token,
 )
