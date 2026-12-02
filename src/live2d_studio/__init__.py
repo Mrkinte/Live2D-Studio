@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 _ICON_NAME = "live2d-studio.ico"
 
 
