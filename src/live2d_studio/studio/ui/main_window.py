@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QSettings, QTimer, QUrl, Qt
-from PySide6.QtGui import QActionGroup, QColor, QIcon, QKeySequence
+from PySide6.QtGui import (
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
@@ -52,6 +59,8 @@ from .motion_tree import MotionTreePanel
 from .param_panel import ParameterPanel
 from .part_tree import PartTreePanel
 from .preview import Live2DCanvas
+from .save_as_dialog import SaveAsDialog, SaveAsProgressDialog, show_save_as_report
+from .save_as_worker import SaveAsWorker
 from .theme import (
     COLORS,
     CONTROL_HEIGHT,
@@ -70,6 +79,10 @@ from ...core.update import is_newer
 from ...runtime.update import UpdateChecker
 from ..domain.moc3_document import Moc3Document, Moc3Error, PatchError
 from ..domain.model_info import read_model_info
+from ..domain.save_as import (
+    SaveAsSource,
+    inspect_source,
+)
 
 LAYOUT_VERSION = 7
 TOOL_WINDOWS = (
@@ -209,9 +222,13 @@ class MainWindow(FluentWindow):
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_action.triggered.connect(self.open_dialog)
 
-        self.save_action = Action("写入原文件", self)
+        self.save_action = Action("保存", self)
         self.save_action.setShortcut(QKeySequence.StandardKey.Save)
         self.save_action.triggered.connect(self.apply_changes)
+
+        self.save_as_action = Action("另存为…", self)
+        self.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
+        self.save_as_action.triggered.connect(self._save_as)
 
         self.restore_action = Action("恢复打开时文件", self)
         self.restore_action.triggered.connect(self.restore_file)
@@ -285,6 +302,7 @@ class MainWindow(FluentWindow):
         for action in (
                 self.open_action,
                 self.save_action,
+                self.save_as_action,
                 self.restore_action,
                 self.cleanup_action,
                 self.quit_action,
@@ -303,6 +321,7 @@ class MainWindow(FluentWindow):
         self.file_menu = RoundMenu("文件", self)
         self.file_menu.addAction(self.open_action)
         self.file_menu.addAction(self.save_action)
+        self.file_menu.addAction(self.save_as_action)
         self.file_menu.addAction(self.restore_action)
         self.file_menu.addAction(self.cleanup_action)
         self.file_menu.addAction(self.model_info_action)
@@ -1123,6 +1142,69 @@ class MainWindow(FluentWindow):
         self.show_message(f"已写入 {document.path.name} · 备份 {backup.name}", 6000)
         return True
 
+    def _save_as(self) -> None:
+        document = self.document
+        if document is None or document.model3_path is None:
+            show_error(self, "无法另存为", "当前没有打开带 model3.json 的模型。")
+            return
+
+        model3_path = Path(document.model3_path)
+        info = inspect_source(model3_path)
+        source = SaveAsSource(
+            model3_path=model3_path,
+            moc3_bytes=document.build_patched_bytes(),
+            art_mesh_ids=frozenset(mesh.id for mesh in document.art_meshes),
+            texture_bytes=info.texture_bytes,
+            texture_count=info.texture_count,
+            file_count=info.file_count,
+            has_manifest=info.has_manifest,
+            has_hit_areas=info.has_hit_areas,
+        )
+
+        dialog = SaveAsDialog(source, Path(self._last_dir), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        options = dialog.options()
+        if options is None:
+            return
+
+        if options.target.exists():
+            message = (
+                f"{options.target}\n\n"
+                "覆盖会直接删除旧内容，且无法恢复。"
+            )
+            if (
+                MessageBox("输出位置已存在", message, self).exec()
+                != QDialog.DialogCode.Accepted
+            ):
+                return
+            options = replace(options, overwrite=True)
+
+        progress = SaveAsProgressDialog(self)
+        worker = SaveAsWorker(source, options, self)
+        worker.progress.connect(progress.set_progress)
+        progress.cancel_requested.connect(worker.request_stop)
+
+        def _on_success(report) -> None:
+            progress.mark_finished()
+            self._last_dir = str(report.output.parent)
+            show_save_as_report(self, report)
+            if options.open_after:
+                target = report.output if options.output_type == "folder" else report.output.parent
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+        def _on_error(exc: Exception) -> None:
+            progress.mark_finished()
+            show_error(self, "另存为失败", str(exc))
+
+        worker.finished_ok.connect(_on_success)
+        worker.error.connect(_on_error)
+        worker.cancelled.connect(progress.mark_finished)
+        worker.start()
+        progress.exec()
+        worker.wait()
+        worker.deleteLater()
+
     def undo_changes(self) -> None:
         document = self.document
         if document is None:
@@ -1348,6 +1430,9 @@ class MainWindow(FluentWindow):
         changed = bool(document and (document.dirty or document.file_changed))
 
         self.save_action.setEnabled(dirty)
+        self.save_as_action.setEnabled(
+            bool(document and document.model3_path is not None)
+        )
         self.undo_action.setEnabled(changed)
         self.restore_action.setEnabled(bool(document and document.file_changed))
         self.cleanup_action.setEnabled(

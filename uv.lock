@@ -61,6 +61,7 @@ version = "1.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "live2d-py" },
+    { name = "pillow" },
     { name = "py-moc3" },
     { name = "pyinstaller" },
     { name = "pyside6" },
@@ -75,6 +76,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "live2d-py", specifier = "==1.0.0" },
+    { name = "pillow", specifier = ">=13" },
     { name = "py-moc3", specifier = "==0.1.0" },
     { name = "pyinstaller", specifier = ">=6.22.3" },
     { name = "pyside6", specifier = ">=6.8,<7" },

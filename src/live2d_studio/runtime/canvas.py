@@ -11,6 +11,8 @@ import live2d
 from PySide6.QtCore import QTimerEvent, Signal
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from .texture_shim import resolve_model_for_live2d
+
 GL_RGBA = 0x1908
 GL_UNSIGNED_BYTE = 0x1401
 GL_PACK_ALIGNMENT = 0x0D0C
@@ -99,7 +101,11 @@ class ModelCanvas(QOpenGLWidget):
                 gc.collect()
 
             model = live2d.Model()
-            model.LoadModelJson(str(path))
+            resolution = resolve_model_for_live2d(path)
+            if resolution.needs_load_from_string:
+                model.LoadFromJsonString(resolution.json_str, root_path=resolution.root_path)
+            else:
+                model.LoadModelJson(str(path))
             model.Resize(*self._framebuffer_size())
             try:
                 model.SetAutoBreath(True)

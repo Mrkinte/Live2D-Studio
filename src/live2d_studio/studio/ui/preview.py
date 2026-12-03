@@ -13,6 +13,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import qconfig
 
+from ...runtime.texture_shim import resolve_model_for_live2d
 from .theme import (
     MESH_HIGHLIGHT_COLOR,
     PART_HIGHLIGHT_COLOR,
@@ -181,7 +182,11 @@ class Live2DCanvas(QOpenGLWidget):
                 gc.collect()
 
             model = live2d.Model()
-            model.LoadModelJson(str(path))
+            resolution = resolve_model_for_live2d(path)
+            if resolution.needs_load_from_string:
+                model.LoadFromJsonString(resolution.json_str, root_path=resolution.root_path)
+            else:
+                model.LoadModelJson(str(path))
             model.Resize(
                 max(1, int(self.width() * self.devicePixelRatioF())),
                 max(1, int(self.height() * self.devicePixelRatioF())),
