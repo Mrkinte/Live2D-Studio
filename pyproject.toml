@@ -1,6 +1,6 @@
 [project]
 name = "live2d-studio"
-version = "1.1.1"
+version = "1.2.0"
 description = "Live2D MOC3 editor with a Fluent studio UI"
 readme = "README.md"
 authors = [
