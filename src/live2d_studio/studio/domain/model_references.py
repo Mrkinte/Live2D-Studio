@@ -12,7 +12,7 @@ from ...core.model3 import motion_entries, motion_groups, read_model3
 from .backup import is_backup
 
 TEXTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
-AUDIO_SUFFIXES = (".mp3", ".wav", ".ogg", ".m4a", ".aac")
+AUDIO_SUFFIXES = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".webm")
 ASSET_SUFFIXES = (
     *TEXTURE_SUFFIXES,
     *AUDIO_SUFFIXES,

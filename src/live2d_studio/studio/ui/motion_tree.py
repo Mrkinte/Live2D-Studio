@@ -258,7 +258,7 @@ class MotionTreePanel(QWidget):
             self,
             "选择动作声音",
             start,
-            "音频文件 (*.wav *.mp3 *.ogg *.m4a *.aac *.flac);;所有文件 (*)",
+            "音频文件 (*.wav *.mp3 *.ogg *.m4a *.aac *.flac *.webm);;所有文件 (*)",
         )
         if not file_name:
             return
