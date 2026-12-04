@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, QSettings, QTimer, QUrl, Qt
+from PySide6.QtCore import QDateTime, QEvent, QEventLoop, QPoint, QSettings, QTimer, QUrl, Qt
 from PySide6.QtGui import (
     QActionGroup,
     QColor,
@@ -116,6 +116,24 @@ NAV_BOTTOM_MARGIN = 40
 def _veil(color: str, alpha: int) -> str:
     rgb = QColor(color)
     return f"rgba({rgb.red()}, {rgb.green()}, {rgb.blue()}, {alpha})"
+
+
+def _export_png_path(directory: Path, model_json: Path | None) -> Path:
+    stem = "stage"
+    if model_json is not None:
+        name = model_json.name
+        if name.lower().endswith(".model3.json"):
+            name = name[: -len(".model3.json")]
+        elif name.lower().endswith(".json"):
+            name = name[: -len(".json")]
+        stem = name or stem
+    stamp = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
+    path = directory / f"{stem}_{stamp}.png"
+    counter = 2
+    while path.exists():
+        path = directory / f"{stem}_{stamp}-{counter}.png"
+        counter += 1
+    return path
 
 
 class _LoadingOverlay(QWidget):
@@ -230,6 +248,14 @@ class MainWindow(FluentWindow):
         self.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
         self.save_as_action.triggered.connect(self._save_as)
 
+        self.export_menu = RoundMenu("导出图片", self)
+        self.export_png_action = Action("PNG 图片", self)
+        self.export_png_action.triggered.connect(self._export_png)
+        self.export_thumb_action = Action("缩略图", self)
+        self.export_thumb_action.triggered.connect(self._export_thumbnail)
+        self.export_menu.addAction(self.export_png_action)
+        self.export_menu.addAction(self.export_thumb_action)
+
         self.restore_action = Action("恢复打开时文件", self)
         self.restore_action.triggered.connect(self.restore_file)
 
@@ -303,6 +329,8 @@ class MainWindow(FluentWindow):
                 self.open_action,
                 self.save_action,
                 self.save_as_action,
+                self.export_png_action,
+                self.export_thumb_action,
                 self.restore_action,
                 self.cleanup_action,
                 self.quit_action,
@@ -322,6 +350,7 @@ class MainWindow(FluentWindow):
         self.file_menu.addAction(self.open_action)
         self.file_menu.addAction(self.save_action)
         self.file_menu.addAction(self.save_as_action)
+        self.file_menu.addMenu(self.export_menu)
         self.file_menu.addAction(self.restore_action)
         self.file_menu.addAction(self.cleanup_action)
         self.file_menu.addAction(self.model_info_action)
@@ -1205,6 +1234,62 @@ class MainWindow(FluentWindow):
         worker.wait()
         worker.deleteLater()
 
+    def _export_png(self) -> None:
+        canvas = self.canvas
+        if canvas.model is None:
+            show_error(self, "无法导出图片", "当前没有加载模型。")
+            return
+        suggested = _export_png_path(Path(self._last_dir), canvas.model_json)
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "导出 PNG 图片", str(suggested), "PNG 图片 (*.png)"
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != ".png":
+            path = path.with_suffix(".png")
+        image = canvas.capture_stage()
+        if image is None or image.isNull():
+            show_error(self, "导出图片失败", "无法读取舞台画面。")
+            return
+        if not image.save(str(path), "PNG"):
+            show_error(self, "导出图片失败", f"无法写入文件：{path}")
+            return
+        self._last_dir = str(path.parent)
+        self.show_message(f"已导出图片：{path.name}", 6000)
+
+    def _export_thumbnail(self) -> None:
+        canvas = self.canvas
+        if canvas.model is None:
+            show_error(self, "无法导出缩略图", "当前没有加载模型。")
+            return
+        suggested = Path(self._last_dir) / "thumb.webp"
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "导出缩略图", str(suggested), "WebP 图片 (*.webp)"
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != ".webp":
+            path = path.with_suffix(".webp")
+        image = canvas.capture_stage()
+        if image is None or image.isNull():
+            show_error(self, "导出缩略图失败", "无法读取舞台画面。")
+            return
+        limit = 512
+        if max(image.width(), image.height()) > limit:
+            image = image.scaled(
+                limit,
+                limit,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        if not image.save(str(path), "WEBP", 80):
+            show_error(self, "导出缩略图失败", f"无法写入文件：{path}")
+            return
+        self._last_dir = str(path.parent)
+        self.show_message(f"已导出缩略图：{path.name}", 6000)
+
     def undo_changes(self) -> None:
         document = self.document
         if document is None:
@@ -1433,6 +1518,8 @@ class MainWindow(FluentWindow):
         self.save_as_action.setEnabled(
             bool(document and document.model3_path is not None)
         )
+        self.export_png_action.setEnabled(model_ready)
+        self.export_thumb_action.setEnabled(model_ready)
         self.undo_action.setEnabled(changed)
         self.restore_action.setEnabled(bool(document and document.file_changed))
         self.cleanup_action.setEnabled(

@@ -8,7 +8,15 @@ from typing import Sequence
 
 import live2d
 from PySide6.QtCore import QPointF, QRectF, QTimerEvent, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QWheelEvent,
+)
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import qconfig
@@ -129,6 +137,7 @@ class Live2DCanvas(QOpenGLWidget):
         self._highlight_label = ""
         self._highlight_color = MESH_HIGHLIGHT_COLOR
         self._stage_size: tuple[float, float] | None = None
+        self._stage_rect: QRectF | None = None
         self._gl_ready = False
         self._timer_id = 0
         self._zoom = 1.0
@@ -138,6 +147,7 @@ class Live2DCanvas(QOpenGLWidget):
         self._pan_anchor: QPointF | None = None
         self._mouse_down = False
         self._background = token("surface1").getRgbF()
+        self._capture_transparent = False
         qconfig.themeChangedFinished.connect(self._on_theme_changed)
 
         self.setMouseTracking(True)
@@ -199,6 +209,7 @@ class Live2DCanvas(QOpenGLWidget):
                 for index, drawable_id in enumerate(model.GetDrawableIds())
             }
             self._stage_size = self._read_stage_size(model)
+            self._stage_rect = None
             self._highlight_indices = ()
             self._highlight_overlay.set_highlight(None)
             self._model = model
@@ -209,6 +220,7 @@ class Live2DCanvas(QOpenGLWidget):
         except Exception as exc:  # live2d raises RuntimeError/ValueError
             self._model = None
             self._stage_size = None
+            self._stage_rect = None
             self._highlight_overlay.set_highlight(None)
             self._highlight_overlay.set_stage_rect(None)
             self.load_failed.emit(f"加载 Live2D 模型失败：\n{exc}")
@@ -239,6 +251,7 @@ class Live2DCanvas(QOpenGLWidget):
             self._timer_id = 0
         self._model = None
         self._stage_size = None
+        self._stage_rect = None
         self._highlight_overlay.set_highlight(None)
         self._highlight_overlay.set_stage_rect(None)
         gc.collect()
@@ -372,6 +385,32 @@ class Live2DCanvas(QOpenGLWidget):
             self._model.SetOffset(0.0, 0.0)
         self.update()
 
+    def capture_stage(self) -> QImage | None:
+        if self._model is None:
+            return None
+        self._capture_transparent = True
+        try:
+            self.repaint()
+            image = self.grabFramebuffer()
+        finally:
+            self._capture_transparent = False
+            self.repaint()
+        if image.isNull():
+            return None
+        if self._stage_rect is None or self._stage_rect.isEmpty():
+            return image
+        dpr = self.devicePixelRatioF()
+        rect = QRectF(
+            self._stage_rect.x() * dpr,
+            self._stage_rect.y() * dpr,
+            self._stage_rect.width() * dpr,
+            self._stage_rect.height() * dpr,
+        ).toAlignedRect()
+        rect = rect.intersected(image.rect())
+        if rect.isEmpty():
+            return image
+        return image.copy(rect)
+
     def _clamped_offset(self, x: float, y: float) -> tuple[float, float]:
         """Keep the model from being dragged completely out of the viewport."""
         limit = max(0.0, self._zoom - 1.0)
@@ -433,7 +472,10 @@ class Live2DCanvas(QOpenGLWidget):
             )
 
     def paintGL(self) -> None:  # noqa: N802
-        live2d.clearBuffer(*self._background)
+        if self._capture_transparent:
+            live2d.clearBuffer(0.0, 0.0, 0.0, 0.0)
+        else:
+            live2d.clearBuffer(*self._background)
         if self._model is None:
             return
         try:
@@ -499,6 +541,7 @@ class Live2DCanvas(QOpenGLWidget):
     def _sync_stage_rect(self, mvp) -> None:
         """Map the MOC3 stage corners into widget space for the dashed border."""
         if not self._stage_size:
+            self._stage_rect = None
             self._highlight_overlay.set_stage_rect(None)
             return
         # Live2D 的模型坐标系以画布中心为原点，因此舞台范围为 ±canvas/2
@@ -513,11 +556,10 @@ class Live2DCanvas(QOpenGLWidget):
         points = [self._model_to_screen(mvp, x, y) for x, y in corners]
         xs = [p[0] for p in points]
         ys = [p[1] for p in points]
-        self._highlight_overlay.set_stage_rect(
-            QRectF(
-                min(xs), min(ys), max(1.0, max(xs) - min(xs)), max(1.0, max(ys) - min(ys))
-            )
+        self._stage_rect = QRectF(
+            min(xs), min(ys), max(1.0, max(xs) - min(xs)), max(1.0, max(ys) - min(ys))
         )
+        self._highlight_overlay.set_stage_rect(self._stage_rect)
 
     def _model_to_screen(self, mvp, x: float, y: float) -> tuple[float, float]:
         """Project a model-space coordinate into widget pixels."""
