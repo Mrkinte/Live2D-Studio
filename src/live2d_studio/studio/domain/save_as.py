@@ -8,6 +8,7 @@ import shutil
 import uuid
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +49,7 @@ class TexturePreset:
     quality: int | None
     damage: str
     ratio: float
+    method: int = 5
 
 
 TEXTURE_PRESETS: tuple[TexturePreset, ...] = (
@@ -274,16 +276,31 @@ def _write_textures(
     rels = [str(item).replace("\\", "/") for item in refs.get("Textures") or []]
     mapping: dict[str, str] = {}
     used: set[str] = set()
-    for index, rel in enumerate(rels, 1):
+    jobs: list[tuple[Path, Path]] = []
+    for rel in rels:
         source = (root / rel).resolve()
         if not source.is_file() or not source.is_relative_to(root):
             raise SaveAsError(f"贴图不存在：{rel}")
         output_rel = _texture_target(rel, preset, used)
         destination = staging / output_rel
         destination.parent.mkdir(parents=True, exist_ok=True)
-        _convert_texture(source, destination, preset)
+        jobs.append((source, destination))
         mapping[rel] = output_rel
-        _report(progress, 5 + int(25 * index / max(1, len(rels))), f"转换贴图 {index}/{len(rels)}")
+
+    if jobs:
+        workers = min(6, len(jobs), os.cpu_count() or 1)
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futures = [
+                pool.submit(_convert_texture, source, destination, preset)
+                for source, destination in jobs
+            ]
+            for done, future in enumerate(as_completed(futures), 1):
+                future.result()
+                _report(progress, 5 + int(25 * done / len(jobs)), f"转换贴图 {done}/{len(jobs)}")
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
     refs["Textures"] = [mapping[rel] for rel in rels]
     return mapping
 
@@ -326,14 +343,20 @@ def _convert_texture(source: Path, destination: Path, preset: TexturePreset) -> 
                 )
             if preset.format == "webp":
                 if preset.quality is None:
-                    image.save(destination, "WEBP", lossless=True, quality=100, method=6)
+                    image.save(
+                        destination,
+                        "WEBP",
+                        lossless=True,
+                        quality=100,
+                        method=preset.method,
+                    )
                 else:
                     image.save(
                         destination,
                         "WEBP",
                         quality=preset.quality,
                         alpha_quality=100,
-                        method=6,
+                        method=preset.method,
                     )
             else:
                 image.save(destination, "PNG", optimize=True)
