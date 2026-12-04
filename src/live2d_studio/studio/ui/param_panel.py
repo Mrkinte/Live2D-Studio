@@ -143,7 +143,7 @@ class ParameterPanel(QWidget):
             "选中参数后点击“绑定选中参数”按钮，即可加入待绑定列表\n\n"
             "支持 Ctrl / Shift 多选参数\n\n"
             "双击“数值”、“名称”、“类型”列可进入编辑模式\n\n"
-            "编辑完绑定信息后，记得点击“生成exp3”按钮保存，建议保存在模型的 exps 目录中"
+            "编辑完绑定信息后，点击“生成 exp3”选择目录，批量生成所有未生成的绑定"
         )
         title_row.addWidget(self.info_button)
         layout.addLayout(title_row)
@@ -230,18 +230,12 @@ class ParameterPanel(QWidget):
         self.generate_button = PrimaryPushButton("生成 exp3", container)
         self.generate_button.setFixedHeight(CONTROL_HEIGHT)
         self.generate_button.setToolTip(
-            "把选中绑定写为 Cubism 表情文件（Blend 为 Add）"
+            "选择目录后，把所有未生成的绑定写为 Cubism 表情文件（Blend 为 Add），已生成的跳过"
         )
         self.generate_button.clicked.connect(self._generate_expression)
         controls.addWidget(self.generate_button)
 
-        self.import_button = PushButton("导入清单", container)
-        self.import_button.setFixedHeight(CONTROL_HEIGHT)
-        self.import_button.setToolTip(
-            "载入已有的 .live2d.json"
-        )
-        self.import_button.clicked.connect(self._import_manifest)
-        controls.addWidget(self.import_button)
+        controls.addStretch(1)
 
         self.manifest_button = PushButton("导出 Atlas 清单", container)
         self.manifest_button.setFixedHeight(CONTROL_HEIGHT)
@@ -250,7 +244,6 @@ class ParameterPanel(QWidget):
         )
         self.manifest_button.clicked.connect(self._export_manifest)
         controls.addWidget(self.manifest_button)
-        controls.addStretch(1)
         layout.addLayout(controls)
 
         self.status_label = CaptionLabel("", container)
@@ -285,7 +278,6 @@ class ParameterPanel(QWidget):
             self.model3_path
         )
         self.register_check.setEnabled(has_model3)
-        self.import_button.setEnabled(has_model3)
         self.manifest_button.setEnabled(has_model3)
         self.count_label.setText(
             f"{len(self._parameters)} 个参数"
@@ -646,13 +638,19 @@ class ParameterPanel(QWidget):
             parameter.id: self._values.get(parameter.id, parameter.default)
             for parameter in parameters
         }
+        binding.file = None
         item = self.binding_table.item(row, 2)
         if item is not None:
             summary = self._binding_summary(binding)
             item.setText(summary)
             item.setToolTip(summary)
+        file_item = self.binding_table.item(row, 3)
+        if file_item is not None:
+            file_item.setText("未生成")
+            file_item.setToolTip("")
+        self._update_buttons()
         self.status_label.setText(
-            f"“{binding.name}”已更新为 {len(parameters)} 个参数"
+            f"“{binding.name}”已更新为 {len(parameters)} 个参数，需重新生成 exp3"
         )
         self.statusMessage.emit(f"绑定“{binding.name}”的参数已更新")
 
@@ -886,85 +884,69 @@ class ParameterPanel(QWidget):
         return ", ".join(parts)
 
     def _generate_expression(self) -> None:
-        row = self.binding_table.currentRow()
-        if not 0 <= row < len(self._bindings):
-            return
-        binding = self._bindings[row]
-        if not binding.values:
+        pending = [
+            binding
+            for binding in self._bindings
+            if binding.file is None and binding.values
+        ]
+        if not pending:
+            self.status_label.setText("没有需要生成的绑定")
+            self.statusMessage.emit("没有未生成的绑定")
             return
 
-        default = self._default_dir / "expressions" / (
-                safe_file_name(binding.name) + ".exp3.json"
-        )
-        file_name, _ = QFileDialog.getSaveFileName(
+        start = self._default_dir / "expressions"
+        directory = QFileDialog.getExistingDirectory(
             self,
-            "生成绑定文件",
-            str(default),
-            "Cubism Expression (*.exp3.json);;JSON (*.json)",
+            "选择 exp3 保存目录",
+            str(start if start.is_dir() else self._default_dir),
         )
-        if not file_name:
-            return
-        target = _expression_path(Path(file_name))
-
-        try:
-            saved = save_expression(target, binding.values, kind=binding.kind)
-        except ExpressionError as exc:
-            show_error(self.window(), "生成失败", str(exc))
+        if not directory:
             return
 
-        registered = False
-        if (
-                self.register_check.isChecked()
-                and self.model3_path is not None
-                and model3_path_exists(self.model3_path)
-        ):
+        target_dir = Path(directory)
+        model3_path = self.model3_path
+        can_register = (
+            self.register_check.isChecked()
+            and model3_path is not None
+            and model3_path_exists(model3_path)
+        )
+        keep_names = [item.name for item in self._bindings]
+        skipped = len(self._bindings) - len(pending)
+        generated: list[Path] = []
+        errors: list[str] = []
+
+        for binding in pending:
+            target = target_dir / f"{safe_file_name(binding.name)}.exp3.json"
             try:
-                registered = register_expression(
-                    self.model3_path,
-                    binding.name,
-                    relative_expression_ref(self.model3_path, saved),
-                    keep_names=[item.name for item in self._bindings],
-                )
+                saved = save_expression(target, binding.values, kind=binding.kind)
             except ExpressionError as exc:
-                show_error(
-                    self.window(),
-                    "注册到 model3.json 失败",
-                    f"{exc}\n\n表情文件已经生成：{saved}",
+                errors.append(f"{binding.name}：{exc}")
+                continue
+            binding.file = saved
+            generated.append(saved)
+            if not can_register:
+                continue
+            try:
+                register_expression(
+                    model3_path,
+                    binding.name,
+                    relative_expression_ref(model3_path, saved),
+                    keep_names=keep_names,
                 )
-                return
+            except (ExpressionError, Model3Error, OSError) as exc:
+                errors.append(f"{binding.name}：注册失败：{exc}")
 
-        binding.file = saved
-        self._refresh_binding_table(select_row=row)
-        note = "，已注册到 model3.json" if registered else ""
-        self.status_label.setText(f"已生成：{saved.name}{note}")
-        self.statusMessage.emit(f"换装文件已生成：{saved}{note}")
+        self._refresh_binding_table()
+        summary = f"已生成 {len(generated)} 个 exp3，跳过 {skipped} 个"
+        if errors:
+            summary += f"，失败 {len(errors)} 个"
+        self.status_label.setText(summary)
+        self.statusMessage.emit(summary)
+        if errors:
+            show_error(self.window(), "部分绑定生成失败", "\n".join(errors))
 
     def _export_manifest(self) -> None:
         self._show_manifest_dialog()
-
-    def _import_manifest(self) -> None:
-        if self.model3_path is None or not model3_path_exists(self.model3_path):
-            show_error(
-                self.window(),
-                "无法导入",
-                "当前模型没有可用的 model3.json"
-            )
-            return
-
-        file_name, _ = QFileDialog.getOpenFileName(
-            self,
-            "导入网站清单",
-            str(self._default_dir),
-            "网站清单 (*.live2d.json);;JSON (*.json)",
-        )
-        if not file_name:
-            return
-        try:
-            existing = load_manifest(file_name)
-        except ManifestError as exc:
-            show_error(self.window(), "导入失败", str(exc))
-            return
-        self._show_manifest_dialog(existing=existing, source=Path(file_name))
 
     def _show_manifest_dialog(
             self, existing: dict | None = None, source: Path | None = None
@@ -1026,7 +1008,9 @@ class ParameterPanel(QWidget):
         has_binding = 0 <= row < len(self._bindings)
         self.bind_button.setEnabled(has_parameters and selected > 0)
         self.remove_button.setEnabled(has_binding)
-        self.generate_button.setEnabled(has_binding)
+        self.generate_button.setEnabled(
+            any(binding.file is None and binding.values for binding in self._bindings)
+        )
         self.reset_button.setEnabled(has_parameters)
         self.write_default_button.setEnabled(
             has_parameters
@@ -1040,14 +1024,6 @@ def safe_file_name(name: str) -> str:
     """Turn a user-facing expression name into a Windows-safe file stem."""
     cleaned = UNSAFE_FILE_CHARS.sub("_", name).strip().strip(".")
     return cleaned or "expression"
-
-
-def _expression_path(path: Path) -> Path:
-    """Normalize a chosen path to ``*.exp3.json``."""
-    if path.name.lower().endswith(".exp3.json"):
-        return path
-    stem = path.name[:-5] if path.name.lower().endswith(".json") else path.name
-    return path.with_name(f"{stem}.exp3.json")
 
 
 def model3_path_exists(path: Path | None) -> bool:
