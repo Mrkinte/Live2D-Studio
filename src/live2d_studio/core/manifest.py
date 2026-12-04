@@ -127,6 +127,18 @@ def apply_motion_selection(
     plan.rows = [row for _, row in rows]
 
 
+def saved_motion_selection(model3_path: str | Path) -> list[tuple[str, str]]:
+    """Motion keys checked in the manifest on disk, in manifest order."""
+    path = Path(model3_path).expanduser().resolve()
+    if not manifest_path(path).is_file():
+        return []
+    try:
+        plan = plan_manifest(path)
+    except ManifestError:
+        return []
+    return [(row.source_group, row.file) for row in plan.rows if row.enabled]
+
+
 def write_manifest(plan: ManifestPlan, target: str | Path | None = None) -> Path:
     target_path = Path(target).expanduser().resolve() if target else plan.target
     data = manifest_dict(plan)

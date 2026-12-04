@@ -74,6 +74,7 @@ from .tool_window import ToolWindowArea
 from ... import ICON_PATH, __version__
 from ...config import Config
 from ...core.hit_areas import read_hit_areas
+from ...core.manifest import saved_motion_selection
 from ...core.model3 import motion_entries, motion_groups, read_model3
 from ...core.update import is_newer
 from ...runtime.update import UpdateChecker
@@ -791,7 +792,7 @@ class MainWindow(FluentWindow):
         except Exception:
             entries = []
 
-        self._atlas_selection.clear()
+        self._atlas_selection.set_keys(saved_motion_selection(model3_path))
         self.part_panel.set_document(document)
         self.motion_panel.set_motions(entries)
         self.motion_panel.set_model3_path(model3_path)
