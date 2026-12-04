@@ -15,6 +15,7 @@ WALLPAPER_DEFAULTS: dict[str, Any] = {
     "interaction": {
         "sound": True,
         "volume": 0.8,
+        "click": False,
     },
     "pause": {
         "fullscreen": True,

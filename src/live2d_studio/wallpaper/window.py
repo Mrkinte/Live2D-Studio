@@ -10,6 +10,8 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ..core.atlas_manifest import PetManifest, resolve_outfits, wardrobe_values
+from ..core.hit_areas import read_hit_areas
+from ..core.model3 import motion_groups
 from ..runtime.audio import MotionAudio
 from ..runtime.model_session import read_model_metadata
 from . import host
@@ -46,6 +48,8 @@ class WallpaperWindow(QWidget):
         self._paused = False
         self._model_path = ""
         self._manifest = PetManifest()
+        self._area_groups: dict[str, str] = {}
+        self._groups: dict[str, tuple[str, ...]] = {}
         self._choices: list[AnimationChoice] = []
         self._choice: AnimationChoice | None = None
         self._outfits: dict[str, str] = {}
@@ -156,6 +160,56 @@ class WallpaperWindow(QWidget):
         if not paused:
             self._play_animation()
 
+    def contains_screen_point(self, x: int, y: int) -> bool:
+        left, top, width, height = self._monitor.rect
+        return left <= x < left + width and top <= y < top + height
+
+    def handle_desktop_click(self, x: int, y: int) -> bool:
+        """桌面点击命中模型区域时播放绑定的动作。"""
+        if self._paused or not self._attached or self.canvas.model is None:
+            return False
+        left, top, _width, _height = self._monitor.rect
+        group = self._hit_group(int(x - left), int(y - top))
+        if group is None:
+            return False
+        return self._play_tap_motion(group)
+
+    def _hit_group(self, x: int, y: int) -> str | None:
+        model = self.canvas.model
+        if model is None:
+            return None
+        if self._area_groups:
+            try:
+                drawables = model.HitDrawable(x, y, False)
+            except Exception:
+                drawables = []
+            for drawable_id in drawables:
+                group = self._area_groups.get(str(drawable_id))
+                if group:
+                    return group
+        try:
+            parts = model.HitPart(x, y, True)
+        except Exception:
+            parts = []
+        for part_id in parts:
+            if part_id in self._groups:
+                return part_id
+        return None
+
+    def _play_tap_motion(self, group: str) -> bool:
+        index = 0
+        for motion in self._manifest.motions:
+            if motion.group == group:
+                index = motion.motion_index
+                break
+        if not self.canvas.play_motion(group, index):
+            return False
+        if bool(self._config.get("interaction.sound", True)):
+            sound = self._motion_sound(group, index)
+            if sound is not None:
+                self._audio.play(sound)
+        return True
+
     def shutdown(self) -> None:
         self._watchdog.stop()
         self._animation_timer.stop()
@@ -174,6 +228,8 @@ class WallpaperWindow(QWidget):
 
     def _read_metadata(self) -> None:
         self._manifest = PetManifest()
+        self._area_groups = {}
+        self._groups = {}
         self._choices = []
         self._choice = None
         self._outfits = {}
@@ -181,7 +237,15 @@ class WallpaperWindow(QWidget):
         path = Path(self._model_path).expanduser()
         if not self._model_path or not path.is_file():
             return
-        self._manifest = read_model_metadata(path).manifest
+        metadata = read_model_metadata(path)
+        data = metadata.data or {}
+        self._manifest = metadata.manifest
+        self._area_groups = {
+            binding.mesh_id: binding.motion_group
+            for binding in read_hit_areas(data)
+            if binding.motion_group
+        }
+        self._groups = motion_groups(data)
         self._choices = animation_choices(self._manifest)
         self._load_appearance(path)
 

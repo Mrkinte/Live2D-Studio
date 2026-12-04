@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from .config import primary_device, resolved_monitor_config
+from .interaction import DesktopClickWatcher
 from .monitor import Monitor, enumerate_monitors, find_screen
 from .pause import should_pause
 from .window import WallpaperWindow
@@ -38,6 +39,12 @@ class WallpaperController(QObject):
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self._tick)
 
+        self._click_watcher = DesktopClickWatcher(self)
+        # 钩子回调里不能读 GL 像素，排队到主线程
+        self._click_watcher.clicked.connect(
+            self._on_desktop_click, Qt.ConnectionType.QueuedConnection
+        )
+
     @property
     def config(self):
         return self._config
@@ -56,6 +63,7 @@ class WallpaperController(QObject):
     def start(self) -> None:
         self._sync_windows(apply_settings=True)
         self._apply_pause()
+        self._sync_interaction()
         self._timer.start()
 
     def apply(self) -> None:
@@ -63,6 +71,7 @@ class WallpaperController(QObject):
         self._mtimes.clear()
         self._sync_windows(apply_settings=True)
         self._apply_pause()
+        self._sync_interaction()
 
     def show_settings(self) -> None:
         window = self._settings_window
@@ -82,6 +91,7 @@ class WallpaperController(QObject):
 
     def shutdown(self) -> None:
         self._timer.stop()
+        self._click_watcher.shutdown()
         for window in self._windows.values():
             window.shutdown()
             window.deleteLater()
@@ -140,6 +150,17 @@ class WallpaperController(QObject):
         self._paused = paused
         for window in self._windows.values():
             window.set_paused(paused)
+
+    def _sync_interaction(self) -> None:
+        self._click_watcher.set_enabled(
+            bool(self._config.get("interaction.click", False))
+        )
+
+    def _on_desktop_click(self, x: int, y: int) -> None:
+        for window in self._windows.values():
+            if window.contains_screen_point(x, y):
+                window.handle_desktop_click(x, y)
+                return
 
     def _reload_changed_models(self) -> None:
         if not bool(self._config.get("display.auto_reload", False)):

@@ -48,6 +48,7 @@ from .theme import (
     WINDOW_BACKGROUND,
     apply_system_scheme,
     apply_theme,
+    flatten_content_surface,
 )
 
 
@@ -74,6 +75,7 @@ class WallpaperSettingsWindow(FluentWindow):
         self.setMicaEffectEnabled(False)
         self.navigationInterface.setExpandWidth(160)
         self.setCustomBackgroundColor(*WINDOW_BACKGROUND)
+        flatten_content_surface(self.stackedWidget)
 
         self._build_pages()
         self._build_bottom_bar()
@@ -174,10 +176,22 @@ class WallpaperSettingsWindow(FluentWindow):
 
     def import_model(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "选择模型文件夹")
-        if not directory:
-            return
+        if directory:
+            self._import_path(Path(directory))
+
+    def import_model_zip(self) -> None:
+        archive, _selected = QFileDialog.getOpenFileName(
+            self,
+            "选择模型压缩包",
+            "",
+            "Zip 压缩包 (*.zip)",
+        )
+        if archive:
+            self._import_path(Path(archive))
+
+    def _import_path(self, path: Path) -> None:
         try:
-            entry = models.import_model(Path(directory))
+            entry = models.import_model(path)
         except (OSError, ValueError, shutil.Error) as exc:
             self._error("导入失败", str(exc))
             return

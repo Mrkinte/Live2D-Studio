@@ -440,19 +440,24 @@ class ModelSettingsPage(SettingsPage):
         import_card = SettingCard(
             FluentIcon.FOLDER,
             "导入模型",
-            "将模型文件夹复制到模型库，之后统一在库中选择",
+            "将模型文件夹或 Zip 压缩包导入模型库，之后统一在库中选择",
             import_group,
         )
         import_button = PushButton(FluentIcon.FOLDER, "选择文件夹", import_card)
         import_button.clicked.connect(self._host.import_model)
         _add_control(import_card, import_button)
+        archive_button = PushButton(FluentIcon.ZIP_FOLDER, "选择压缩包", import_card)
+        archive_button.clicked.connect(self._host.import_model_zip)
+        _add_control(import_card, archive_button)
         import_group.addSettingCard(import_card)
         self._container_layout.addWidget(import_group)
 
         list_group = SettingCardGroup("模型列表", self._container)
         entries = self._host.model_entries()
         if not entries:
-            hint = CaptionLabel("模型库为空，请先导入模型文件夹。", list_group)
+            hint = CaptionLabel(
+                "模型库为空，请先导入模型文件夹或 Zip 压缩包。", list_group
+            )
             hint.setWordWrap(True)
             list_group.addSettingCard(hint)
         else:
@@ -691,6 +696,19 @@ class PerformanceSettingsPage(SettingsPage):
         )
         self.add_group(pause_group)
 
+        interaction_group = SettingCardGroup("交互设置", self)
+        self.click_card = SwitchSettingCard(
+            FluentIcon.PROJECTOR,
+            "鼠标点击交互",
+            "在桌面上点击模型区域时播放对应动作；被窗口遮挡时不会触发",
+            parent=interaction_group,
+        )
+        self.click_card.checkedChanged.connect(
+            lambda value: self._host.set_bool("interaction.click", value)
+        )
+        interaction_group.addSettingCard(self.click_card)
+        self.add_group(interaction_group)
+
         note = CaptionLabel(
             "挂载失败时壁纸窗口会自动隐藏，并在下一轮检查中重试；不会退化为全屏置顶窗口。",
             self,
@@ -706,6 +724,7 @@ class PerformanceSettingsPage(SettingsPage):
             (self.fullscreen_card, "pause.fullscreen"),
             (self.locked_card, "pause.locked"),
             (self.battery_card, "pause.battery"),
+            (self.click_card, "interaction.click"),
         ):
             blocker = QSignalBlocker(card)
             card.setChecked(bool(config.get(key, False)))
