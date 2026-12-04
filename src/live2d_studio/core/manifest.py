@@ -110,6 +110,23 @@ def plan_manifest(
     return plan
 
 
+def apply_motion_selection(
+    plan: ManifestPlan, keys: Sequence[tuple[str, str]]
+) -> None:
+    """Check only ``keys`` and move them to the top in that order."""
+    order = {key: position for position, key in enumerate(keys)}
+    rows = list(enumerate(plan.rows))
+    for row in plan.rows:
+        row.enabled = (row.source_group, row.file) in order
+    rows.sort(
+        key=lambda item: (
+            order.get((item[1].source_group, item[1].file), len(order)),
+            item[0],
+        )
+    )
+    plan.rows = [row for _, row in rows]
+
+
 def write_manifest(plan: ManifestPlan, target: str | Path | None = None) -> Path:
     target_path = Path(target).expanduser().resolve() if target else plan.target
     data = manifest_dict(plan)

@@ -77,6 +77,7 @@ from ...core.hit_areas import read_hit_areas
 from ...core.model3 import motion_entries, motion_groups, read_model3
 from ...core.update import is_newer
 from ...runtime.update import UpdateChecker
+from ..domain.atlas_selection import AtlasSelection
 from ..domain.moc3_document import Moc3Document, Moc3Error, PatchError
 from ..domain.model_info import read_model_info
 from ..domain.save_as import (
@@ -188,6 +189,7 @@ class MainWindow(FluentWindow):
         super().__init__(parent)
         self._config = config if config is not None else Config()
         self.document: Moc3Document | None = None
+        self._atlas_selection = AtlasSelection()
         self._selected_part: int | None = None
         self._selected_mesh: int | None = None
         self._last_dir = str(Path.cwd())
@@ -478,6 +480,9 @@ class MainWindow(FluentWindow):
         self.merge_panel = MergePanel(self)
         self.click_panel = ClickPanel(self)
         self.inspector = InspectorPanel(self)
+
+        self.motion_panel.set_atlas_selection(self._atlas_selection)
+        self.param_panel.set_atlas_selection(self._atlas_selection)
 
         self.left_area = ToolWindowArea(
             "left", integrated_stripe=False, parent=self
@@ -786,6 +791,7 @@ class MainWindow(FluentWindow):
         except Exception:
             entries = []
 
+        self._atlas_selection.clear()
         self.part_panel.set_document(document)
         self.motion_panel.set_motions(entries)
         self.motion_panel.set_model3_path(model3_path)

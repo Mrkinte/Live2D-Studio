@@ -16,10 +16,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
+    Action,
     CaptionLabel,
     FluentIcon,
     PrimaryPushButton,
     PushButton,
+    RoundMenu,
     SearchLineEdit,
     TransparentToolButton,
     qconfig,
@@ -28,6 +30,7 @@ from qfluentwidgets import (
 from .dialogs import show_error
 from .theme import CONTROL_HEIGHT, StudioTreeWidget, token
 from ...core.model3 import Model3Error, MotionEntry, set_motion_sound
+from ..domain.atlas_selection import AtlasSelection
 
 KIND_ROLE = Qt.ItemDataRole.UserRole
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -50,6 +53,7 @@ class MotionTreePanel(QWidget):
         self._motion_items: dict[tuple[str, int], QTreeWidgetItem] = {}
         self._playing: tuple[str, int] | None = None
         self.model3_path: Path | None = None
+        self._atlas_selection: AtlasSelection | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
@@ -83,6 +87,8 @@ class MotionTreePanel(QWidget):
         self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.itemDoubleClicked.connect(self._on_double_clicked)
         self.tree.currentItemChanged.connect(lambda *_: self._update_buttons())
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self.tree, 1)
 
         self.status_label = CaptionLabel("", self)
@@ -196,6 +202,9 @@ class MotionTreePanel(QWidget):
         self.model3_path = Path(path).resolve() if path is not None else None
         self._update_buttons()
 
+    def set_atlas_selection(self, selection: AtlasSelection) -> None:
+        self._atlas_selection = selection
+
     def set_model_available(self, available: bool) -> None:
         self.play_button.setEnabled(available and bool(self._entries))
         self.stop_button.setEnabled(available and self._playing is not None)
@@ -219,11 +228,45 @@ class MotionTreePanel(QWidget):
         self._update_buttons()
 
     def current_entry(self) -> MotionEntry | None:
-        item = self.tree.currentItem()
+        return self._entry_from_item(self.tree.currentItem())
+
+    def _entry_from_item(self, item: QTreeWidgetItem | None) -> MotionEntry | None:
         if item is None or item.data(0, KIND_ROLE) != "motion":
             return None
         key = (str(item.data(0, GROUP_ROLE)), int(item.data(0, INDEX_ROLE)))
         return self._entries.get(key)
+
+    def _show_context_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        entry = self._entry_from_item(item)
+        if entry is None or self._atlas_selection is None:
+            return
+        self.tree.setCurrentItem(item)
+        added = self._atlas_selection.contains((entry.group, entry.file))
+        menu = RoundMenu(parent=self.tree)
+        add_action = Action("添加到 Atlas 清单", menu)
+        add_action.setEnabled(not added)
+        add_action.triggered.connect(lambda: self._set_atlas_member(entry, True))
+        remove_action = Action("从 Atlas 清单移除", menu)
+        remove_action.setEnabled(added)
+        remove_action.triggered.connect(lambda: self._set_atlas_member(entry, False))
+        menu.addAction(add_action)
+        menu.addAction(remove_action)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _set_atlas_member(self, entry: MotionEntry, add: bool) -> None:
+        if self._atlas_selection is None:
+            return
+        key = (entry.group, entry.file)
+        changed = (
+            self._atlas_selection.add(key)
+            if add
+            else self._atlas_selection.discard(key)
+        )
+        if not changed:
+            return
+        action = "已加入 Atlas 清单" if add else "已从 Atlas 清单移除"
+        self._set_status(f"{entry.display_name}：{action}")
 
     def play_selected(self) -> None:
         entry = self.current_entry()

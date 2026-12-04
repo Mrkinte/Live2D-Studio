@@ -31,8 +31,14 @@ from qfluentwidgets import (
 from .dialogs import ask_binding, ask_text, show_error
 from .manifest_dialog import ManifestExportDialog
 from .theme import CONTROL_HEIGHT, StudioSplitter, StudioTableWidget
-from ...core.manifest import ManifestError, load_manifest, plan_manifest
+from ...core.manifest import (
+    ManifestError,
+    apply_motion_selection,
+    load_manifest,
+    plan_manifest,
+)
 from ...core.model3 import Model3Error, expression_entries
+from ..domain.atlas_selection import AtlasSelection
 from ..domain.moc3_document import Moc3Document, PatchError
 from ..domain.params import (
     ExpressionError,
@@ -80,6 +86,7 @@ class ParameterPanel(QWidget):
         self._values: dict[str, float] = {}
         self._bindings: list[OutfitBinding] = []
         self._default_dir = Path.cwd()
+        self._atlas_selection: AtlasSelection | None = None
         self._updating = False
 
         layout = QVBoxLayout(self)
@@ -287,6 +294,9 @@ class ParameterPanel(QWidget):
         )
         self.search_edit.clear()
         self._update_buttons()
+
+    def set_atlas_selection(self, selection: AtlasSelection) -> None:
+        self._atlas_selection = selection
 
     def set_default_dir(self, directory: str | Path) -> None:
         path = Path(directory)
@@ -982,11 +992,18 @@ class ParameterPanel(QWidget):
             show_error(self.window(), "导出失败", str(exc))
             return
 
+        if source is None and self._atlas_selection is not None:
+            apply_motion_selection(plan, self._atlas_selection.keys())
+
         dialog = ManifestExportDialog(plan, self.window(), source_path=source)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         if dialog.exported_path is None:
             return
+        if self._atlas_selection is not None:
+            self._atlas_selection.set_keys(
+                (row.source_group, row.file) for row in plan.rows if row.enabled
+            )
 
         self.status_label.setText(f"已保存网站清单：{dialog.exported_path.name}")
         self.statusMessage.emit(f"网站清单已保存：{dialog.exported_path}")
